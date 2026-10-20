@@ -1,6 +1,6 @@
 # Local Dock/8 kHz Validation Record
 
-Started: 2026-10-20. Status: Phases 0 and 1 complete; Phase 2 in progress. This is not a
+Started: 2026-10-20. Status: Phases 0, 1, and 2 complete locally; Phase 3 next. This is not a
 hardware acceptance or remote-upgrade approval record.
 
 ## Source And Worktree Preservation
@@ -197,10 +197,11 @@ directory described above. Test JSON includes the final source manifest/log hash
 | `phase1-quality.json` | `09add213e81ef72620bba0c4b2365d38275ee982e6abf58332edb7d41f405c72` |
 | `phase1-generation-indexed.json` | `2512c675816f52bc1ce638aaf8fb6189dbc4209b601c6445d63894686e1f4222` |
 
-## Phase 2 Foundation Checkpoint
+## Phase 2 Foundation Checkpoint (Historical)
 
-Status: protocol/profile/identity boundaries and harness design complete; lifecycle
-consolidation remains open. **Phase 2 is not complete.** Final tested source:
+At this checkpoint, protocol/profile/identity boundaries and harness design were
+complete but lifecycle consolidation remained open. Phase 2 was not yet complete;
+the subsequent completion record is below. Tested source at this checkpoint:
 `59f34e148e46914c5dd05391e7d5baac8816e95d`. The original 122-test entry run
 passed before these refactors; its source/profile inventory is preserved.
 
@@ -287,7 +288,7 @@ Stored alongside the earlier reports in the Git common directory:
 | `phase2-generation.json` | `9fea22fce7aae9b4fdcda95ae5503c8e56ce9578771d0648020c7314458d5e5f` |
 | `phase2-profile-api.json` | `6ddf8f991918bfd5c03d309047d01776b133b13c2eb27fb55a8fd13bd8b677da` |
 
-### Remaining Phase 2 Work
+### Remaining Work At The Foundation Checkpoint
 
 Existing startup and hotplug paths still duplicate construction/registration and
 hold the collection lock across blocking work. Partial-construction rollback and
@@ -298,9 +299,146 @@ serial collisions, and shutdown. Successful-path factoring and any discovered
 failure-path repairs must be separately reviewable; do not claim those safety
 repairs were already supplied by the profile/identity refactors.
 
+## Phase 2 Lifecycle Completion
+
+Completed: 2026-10-21. Status: complete locally. Final tested product/test source:
+`c3d4aefa1dcd7b54e1939d227956c3845a3c455e`. This completes the previously open
+lifecycle checkbox; it does not implement or accept the dock kernel transport.
+
+| Local checkpoint | Purpose |
+| --- | --- |
+| `ccc1c14a` | Behavior-preserving shared construction/registration and serial-read policy; 138 tests passed |
+| `8467e9ce` | Separate failure-path fix: constructor resource ownership, resource-only rollback, deferred D-Bus publication, rejected-candidate cleanup; 146 tests passed |
+| `b3dd05f5` | Separate failure-path fix: generation fencing, early serial claims, per-route gates, independent owned discovery workers, cancellation/draining, safe collection membership and cleanup quarantine; 175 tests passed |
+| `c3d4aefa` | Follow-up safety review: battery/ripple cancellation exits cleanly and key callback state precedes thread start; 178 tests passed |
+
+### Ownership And Lock Boundaries
+
+`misc/device_lifecycle.py` owns discovery generations, route gates, serial claims,
+worker/in-flight bookkeeping, and rollback resources. Existing daemon entry points
+adapt startup, udev, retries, registration/removal, and shutdown to those primitives.
+Profiles do not own a second discovery loop or a dock-specific lifetime manager.
+
+- An add receives its generation when observed, before the collector delay. A
+  removed generation cannot return through a queued collector or retry. An
+  in-flight constructor is fenced before publication and before subsequent
+  construction-time sysfs commands; an already-running USB operation must drain.
+- Startup and hotplug share factory and registration paths. Startup's three
+  serial attempts, hotplug's single read, 2-second/15-attempt fast retry policy,
+  continued 30-second retries, and unrelated-I/O error classification are retained.
+- Collection locks protect bookkeeping only, not constructor/serial I/O, sleeps,
+  close-time commands, persistence writes, or joins. Per-route gates serialize
+  overlapping work on that route while independent routes can progress.
+- The collector dispatches independent, owned workers, deduplicated per route
+  generation. A slow constructor does not serialize another device in its batch.
+  Retry, collector, and discovery thread-start failures release bookkeeping.
+- Reserve the serial after the base serial read, before mode writes, restores,
+  background services, or D-Bus publication. A collision preserves the existing
+  owner and retries the other route. This is not yet automatic dock/receiver handover.
+- D-Bus publication is deferred until construction and serial acceptance. Recheck
+  the generation before collection commit. A signal error after a committed add
+  cannot release that live registration's serial claim.
+- Removal retires the generation and detaches membership before blocking cleanup.
+  Retain the old serial claim until teardown drains, so a replacement cannot
+  overwrite its D-Bus path. Snapshot iteration/broadcast and duplicate-key rejection
+  protect the collection; generated fallback serials use a small allocation lock.
+- Shutdown cancels timers and queued discovery, drains active construction and
+  detached teardown, stops/joins autosave and the udev observer, then closes devices
+  and saves persistence. Joins occur outside collection locks; no new workers can
+  start after stopping. In-flight kernel/disk I/O cannot be forcibly interrupted.
+
+Discovery-generation records fence attempts; registration-identity records describe
+accepted collection objects. Neither record is the future public parent/slot API.
+Direct-route mode recovery still uses the compat monitor and its shared mode lock;
+no mode success is fabricated and no higher polling rate is advertised.
+
+### Rollback And Failure Handling
+
+The factory retains the allocated object if its initializer raises. It owns each
+acquired effect observer, D-Bus registration, battery/key/ripple manager, and Naga
+monitor before later failure can abandon it. Worker managers register rollback
+before thread start; unstarted workers are not joined. Partial input-file opening
+also closes its already opened prefix.
+
+Final review added explicit quiet cancellation exits to battery and ripple
+workers and moved key callback-state initialization before thread start. Three
+additional pre-fix tests reproduced uncaught cancellation and missing callback
+fields; these are now covered without starting real workers or reading input.
+Only the lifecycle's explicit cancellation result is handled this way; unrelated
+errors are not converted into successful hardware observations.
+
+Rollback is resource-only: do not call a partially initialized subclass's normal
+close routine or issue DPI/mode commands to a rejected candidate. Cleanup continues
+after an individual error without hiding the original failure. Normal successful
+close retains its direct-device DPI/mode behavior.
+
+A failed unpublish or undrained resource retains its cleanup callback and serial
+claim in quarantine instead of pretending teardown succeeded. Shutdown retries
+that cleanup; a worker that still cannot drain remains an explicit failure, not
+permission to reuse its serial. The former log-only worker-stop timeout now raises
+an internal cleanup error for this purpose. This intentional failure-path change
+is separately tested; a permanently blocked worker may still require process
+recovery, and is not claimed as successfully stopped.
+
+### Red/Green And Final Software Evidence
+
+Four registration regressions first reproduced skipped cleanup for missing serial,
+serial-read failure, collection-registration failure, and original-error preservation.
+Three barrier-driven concurrency tests were also run on immutable `8467e9ce` and
+reproduced the old constructor/removal/teardown lock failures. That archival run
+only adapted the test initializer to the old daemon's original fields; it did not
+change its production methods. Both red logs and the subsequent three worker
+cancellation/start-order red regressions are retained.
+
+| Check | Result |
+| --- | --- |
+| Complete isolated source run | **178 passed, zero skips**; no tracebacks or ignored destructor exceptions |
+| Original focused compat run | **55 passed, zero skips**, independently re-run |
+| Lifecycle race repeat | **16 tests x 10 runs**, all passed; 160 test invocations, not 160 distinct tests |
+| Constructor API/settings inventory | All 276 physical profiles unchanged from lifecycle entry `ff95d037` |
+| Generated metadata | All 276 fixture hashes and AppStream unchanged; README/udev PID checks pass |
+| Quality | Project astyle/autopep8, errors-only pylint, strict client/create-fake-device mypy (13 files), byte compilation, and whitespace pass |
+| Kernel evidence | No C/header/driver changes in this lifecycle work; identical previously built driver tree `62aeb88c53e4531b052610786707904513ca0fd4` |
+
+The new tests cover delayed collectors, stale retries/replug, remove and shutdown
+during construction, shutdown during detached teardown, independent collector
+batch progress, serial collisions, failed cleanup quarantine/retry, signal failure
+after commit, duplicate collection keys, snapshots, fallback serial allocation,
+unstarted/failed worker constructors, partial file opens, cancellation before mode
+writes, and autosave cancellation. No skips/xfails substitute for required checks.
+
+The final API comparison runs complete constructors with command/publication/worker
+hooks stubbed; real fake-bus tests for both direct Naga profiles also still pass.
+Strict two-kernel C build evidence is reused only because the entire driver tree
+is identical. The earlier Clang compiler-version notice remains documented; no
+new build, DKMS install, module load, live daemon restart, or hardware acceptance
+is implied by these Python lifecycle results.
+
+### Durable Lifecycle Artifacts
+
+Stored in the same Git common-directory evidence folder as earlier reports. The
+final test JSON includes the complete tested source manifest and log hashes.
+Work continued past midnight; retain the existing `2026-10-20` artifact directory
+for continuity rather than moving or overwriting earlier evidence.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `lifecycle-entry.json` | `aed7402b636cdb8007055ab6d9f6ac7c6ee3f19b3d17bb42ec3ca0fdd6a257f7` |
+| `lifecycle-worker-final.json` (tests, quality, API comparison, generation, manifest) | `8ae022bae539811cfa1d90a8d480200ac6f4241edd1b7166807cf0b8fe85c3ba` |
+| `lifecycle-worker-final-stress.json` | `f9e4a8524a0d2190df7dbeffa6b7c4302a762494e81fd77cf42531e75adacb28` |
+| `lifecycle-red-registration.log` | `4bfc6b00d537f17bb31553a695076ea130f0387fcb5824059be0cbc65b1e1127` |
+| `lifecycle-red-concurrency.log` | `c8748d1a64352bd994300ceee9e58ffc14b7346d0e5c7d5de6b5a07ae092d705` |
+| `lifecycle-red-worker-cancellation.log` | `73f13ebdf39abc619422c2372ec391623feddb382fcae0a2789c9e75493eaca6` |
+
+The earlier 175-test reports (`lifecycle-final-tests.json`, `lifecycle-stress.json`,
+`lifecycle-quality.json`, `lifecycle-generation.json`, and `lifecycle-profile-api.json`)
+are retained as intermediate evidence, not overwritten. Final tests, quality,
+API comparison, regeneration, and all ten stress repeats were rerun on `c3d4aefa`.
+
 ## Outstanding Gates
 
-Remaining Phase 2 lifecycle work, dock transport/identity APIs, dock driver support,
+Phase 3 dock kernel transport and accessory lifetime repairs, public dock
+transport/identity APIs, dock driver support,
 control-panel changes, candidate packages, and every physical acceptance scenario
 are pending. Current kernel compilation is not validation of the still-unwritten
 dock implementation. The package recipes' original 55-test manifests and Naga

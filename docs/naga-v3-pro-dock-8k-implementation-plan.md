@@ -1,13 +1,15 @@
 # Naga V3 Pro Dock And 8 kHz Implementation Plan
 
-Date: 2026-10-20.
-Status: Phases 0 and 1 complete locally; Phase 2 in progress.
+Created: 2026-10-20. Last updated: 2026-10-21.
+Status: Phases 0, 1, and 2 complete locally; Phase 3 is next.
 Implementation was requested after this plan was created. Installation/hardware
 operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 135 isolated source tests pass with zero skips. The current C source
+Checkpoint: 178 isolated source tests pass with zero skips; the original 55 compat
+tests pass independently and 16 lifecycle race tests pass ten repeated runs.
+The unchanged C source
 builds all four modules against both available kernel/header configurations;
 276 physical profile API/settings inventories match the Phase 2 entry checkpoint,
 and generated fixtures/AppStream remain byte-for-byte reproducible. These
@@ -142,12 +144,13 @@ the reproduced effect-sync error is fixed rather than excluded.
 
 - [x] Extract/test protocol parsing and logical transport boundaries identified
   in section 3, without changing existing transport behavior.
-- [ ] Consolidate registration/removal, partial-construction rollback, and
+- [x] Consolidate registration/removal, partial-construction rollback, and
   cancellation ownership around the existing compat lifecycle.
-  Remaining: preserve compat retry policy while moving blocking construction,
-  serial reads, device close, and worker joins outside the collection lock;
-  unify rollback and fence in-flight work before publication. Existing daemon
-  entry points/locks have deliberately not been rewritten in the profile refactor.
+  Completed with shared construction/serial policy, rollback ownership, observed
+  discovery generations, serial claims, per-route gates, and owned worker draining.
+  Blocking construction, serial reads, device close, persistence writes, and joins
+  run outside the collection lock. Refactoring and failure-path fixes are separate
+  commits with red/green evidence in the validation record.
 - [x] Introduce explicit identity/generation records and deterministic capability
   registration; test helper/abstract-class exclusion and physical/child separation.
 - [x] Design driver failure-injection harness coverage for accessory sysfs
@@ -155,13 +158,16 @@ the reproduced effect-sync error is fixed rather than excluded.
   Land new behavioral regressions together with their Phase 3 fixes rather than
   leaving a supposedly behavior-preserving refactor with failing tests.
 
-The internal identity records now describe registrations and distinguish physical
-from explicit parent/slot routes. They are not a published transport API and do
-not yet fence lifecycle callbacks. The [accessory harness design](naga-v3-pro-accessory-harness-design.md)
+The internal identity records describe registrations and distinguish physical
+from explicit parent/slot routes. Discovery generations now fence queued and
+in-flight lifecycle work; no public dock transport API or child discovery is
+enabled. The [accessory harness design](naga-v3-pro-accessory-harness-design.md)
 specifies Phase 3 red/green tests; those kernel fixes remain unimplemented.
 
 **Exit:** direct-device behavior, APIs, generated metadata, and focused tests
-remain unchanged except for intentional Phase 1 fixes. Refactors are separately reviewable.
+retain existing transport capabilities and successful-path behavior. Intentional
+Phase 1 fixes and separately reviewed Phase 2 lifecycle failure-path repairs have
+their own regressions; they are not presented as behavior-preserving refactors.
 
 ### Phase 3: Safe Dock Kernel Transport
 

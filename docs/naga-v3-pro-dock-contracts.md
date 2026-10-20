@@ -81,7 +81,9 @@ dock discovery/remapping through guessed model names. Unknown routes fail closed
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not
-implement Phase 2/4/5. Type and lifecycle tests must accompany the future API.
+by themselves implement any phase. Phase 2's internal direct-device lifecycle
+foundation is now complete; the public dock API and its Phase 4/5 consumers remain
+unimplemented. Type and lifecycle tests must accompany that future API.
 No additional mouse profiles, pairing GUI, automatic scans, remote pins, package
 versions, or existing tags are changed by this decision.
 
