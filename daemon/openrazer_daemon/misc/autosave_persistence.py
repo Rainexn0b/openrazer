@@ -15,7 +15,7 @@ sessions.
 A known issue is that this doesn't monitor DPI changes via hardware buttons,
 so this won't be persisted until the state is updated via the API.
 """
-import time
+import threading
 
 
 class PersistenceAutoSave(object):
@@ -26,13 +26,17 @@ class PersistenceAutoSave(object):
         self.persistence_save_fn = persistence_save_fn
         self.logger = logger
         self.interval = interval
+        self._stop_event = threading.Event()
 
     def watch(self):
-        # Run indefinitely until process is terminated
-        while True:
-            time.sleep(self.interval)
-
+        while not self._stop_event.wait(self.interval):
             if self.persistence_status["changed"]:
                 self.logger.debug("State recently changed, writing to disk")
                 self.persistence_status["changed"] = False
                 self.persistence_save_fn(self.persistence_file)
+
+    def close(self):
+        self._stop_event.set()
+        thread = getattr(self, 'thread', None)
+        if thread is not None and thread is not threading.current_thread() and thread.ident is not None:
+            thread.join()

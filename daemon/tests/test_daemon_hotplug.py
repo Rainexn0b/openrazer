@@ -30,8 +30,7 @@ class DaemonHotplugTest(unittest.TestCase):
         self.daemon._test_dir = None
         self.daemon._unknown_serial_counter = {}
         self.daemon._udev_context = unittest.mock.MagicMock()
-        self.daemon._pending_device_retries = {}
-        self.daemon._device_lock = threading.RLock()
+        self.daemon._init_device_lifecycle()
         self.daemon._udev_collection_lock = unittest.mock.MagicMock()
         self.daemon._stopping = False
         self.daemon.logger = unittest.mock.MagicMock()
@@ -183,6 +182,7 @@ class DaemonHotplugTest(unittest.TestCase):
         self.daemon._collecting_udev = True
         self.daemon._collecting_udev_devices = [self.device]
         self.daemon._add_device = unittest.mock.MagicMock(side_effect=RuntimeError('test error'))
+        self.daemon._dispatch_device = lambda device, interfaces: self.daemon._add_device(device, additional_interfaces=interfaces)
 
         with self.assertRaisesRegex(RuntimeError, 'test error'):
             self.daemon._collecting_udev_method(self.device)
@@ -196,6 +196,7 @@ class DaemonHotplugTest(unittest.TestCase):
         self.daemon._collecting_udev = True
         self.daemon._collecting_udev_devices = [self.device, other_device]
         self.daemon._add_device = unittest.mock.MagicMock()
+        self.daemon._dispatch_device = lambda device, interfaces: self.daemon._add_device(device, additional_interfaces=interfaces)
 
         self.daemon._collecting_udev_method(self.device)
 

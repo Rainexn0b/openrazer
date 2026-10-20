@@ -28,6 +28,7 @@ import time
 # pylint: disable=import-error
 from openrazer_daemon.keyboard import KEY_MAPPING, TARTARUS_KEY_MAPPING, EVENT_MAPPING, TARTARUS_EVENT_MAPPING, NAGA_HEX_V2_EVENT_MAPPING, NAGA_HEX_V2_KEY_MAPPING, ORBWEAVER_EVENT_MAPPING, ORBWEAVER_KEY_MAPPING
 from .macro import MacroKey, MacroRunner, macro_dict_to_obj
+from .device_lifecycle import own_cleanup
 
 EVENT_FORMAT = '@llHHI'
 EVENT_SIZE = struct.calcsize(EVENT_FORMAT)
@@ -115,11 +116,17 @@ class KeyWatcher(threading.Thread):
         self._use_epoll = use_epoll
         self._parent = parent
 
-        self.open_event_files = [open(event_file, 'rb') for event_file in self._event_files]
-        # Set open files to non blocking mode
-        for event_file in self.open_event_files:
-            flags = fcntl.fcntl(event_file.fileno(), fcntl.F_GETFL)
-            fcntl.fcntl(event_file.fileno(), fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        self.open_event_files = []
+        try:
+            for path in self._event_files:
+                self.open_event_files.append(open(path, 'rb'))
+            for event_file in self.open_event_files:
+                flags = fcntl.fcntl(event_file.fileno(), fcntl.F_GETFL)
+                fcntl.fcntl(event_file.fileno(), fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        except BaseException:
+            for event_file in self.open_event_files:
+                event_file.close()
+            raise
 
     def run(self):
         """
@@ -235,6 +242,8 @@ class KeyboardKeyManager(object):
         self._device_id = device_id
         self._logger = logging.getLogger('razer.device{0}.keymanager'.format(device_id))
         self._parent = parent
+        self._keywatcher = None
+        own_cleanup(parent, self.close)
         self._parent.register_observer(self)
         self._testing = testing
 
@@ -585,14 +594,17 @@ class KeyboardKeyManager(object):
         """
         Cleanup function
         """
-        if self._keywatcher.is_alive():
-            self._parent.remove_observer(self)
+        self._parent.remove_observer(self)
+        if self._keywatcher is not None and self._keywatcher.is_alive():
 
             self._logger.debug("Stopping key manager")
             self._keywatcher.shutdown = True
             self._keywatcher.join(timeout=2)
             if self._keywatcher.is_alive():
-                self._logger.error("Could not stop KeyWatcher thread")
+                raise RuntimeError('Could not stop KeyWatcher thread')
+        if self._keywatcher is not None and not self._keywatcher.is_alive():
+            for event_file in self._keywatcher.open_event_files:
+                event_file.close()
 
     def __del__(self):
         self.close()

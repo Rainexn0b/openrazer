@@ -23,6 +23,7 @@ import grp
 import getpass
 import json
 import threading
+from types import SimpleNamespace
 
 import openrazer_daemon.hardware
 from openrazer_daemon.hardware.device_base import DeviceNotReadyError
@@ -30,7 +31,10 @@ from openrazer_daemon.dbus_services.service import DBusService
 from openrazer_daemon.device import DeviceCollection
 from openrazer_daemon.misc.screensaver_monitor import ScreensaverMonitor
 from openrazer_daemon.misc.autosave_persistence import PersistenceAutoSave
-from openrazer_daemon.misc.device_lifecycle import construct_device, read_registration_serial, release_device
+from openrazer_daemon.misc.device_lifecycle import (
+    DeviceLifecycle, DiscoveryCancelled, DiscoveryEvent,
+    construct_device, read_registration_serial, release_device,
+)
 
 
 DEVICE_RETRY_FAST_INTERVAL = 2
@@ -124,12 +128,9 @@ class RazerDaemon(DBusService):
         self._init_screensaver_monitor()
 
         self._razer_devices = DeviceCollection()
-        self._pending_device_retries = {}
-        self._device_lock = threading.RLock()
+        self._init_device_lifecycle()
         self._udev_collection_lock = threading.Lock()
-        self._stopping = False
-        with self._device_lock:
-            self._load_devices(first_run=True)
+        self._load_devices(first_run=True)
 
         # Add DBus methods
         methods = {
@@ -326,6 +327,10 @@ class RazerDaemon(DBusService):
                     f.writelines("")
 
     def write_persistence(self, persistence_file):
+        with self._persistence_lock:
+            self._write_persistence(persistence_file, list(self._razer_devices))
+
+    def _write_persistence(self, persistence_file, devices):
         """
         Write in the persistence file
 
@@ -337,7 +342,7 @@ class RazerDaemon(DBusService):
 
         self.logger.debug('Writing persistence config')
 
-        for device in self._razer_devices:
+        for device in devices:
             self._persistence[device.dbus.storage_name] = {}
             if 'set_dpi_xy' in device.dbus.METHODS or 'set_dpi_xy_byte' in device.dbus.METHODS:
                 dpi_x = int(device.dbus.dpi[0])
@@ -504,46 +509,67 @@ class RazerDaemon(DBusService):
                         self.logger.critical("Could not access {0}/device_type, file is not owned by plugdev".format(sys_path))
                         break
 
-                    try:
-                        razer_device = self._construct_device(device_class, sys_path, device_number, sorted(additional_interfaces))
-                    except DeviceNotReadyError as err:
-                        if test_mode:
-                            raise
-
-                        self._schedule_device_retry(device, 0, sorted(additional_interfaces), err)
-                        continue
-
-                    if self._register_device(sys_name, razer_device, startup=True):
+                    candidate = SimpleNamespace(sys_name=sys_name, sys_path=sys_path) if test_mode else device
+                    if self._add_device(candidate, additional_interfaces=sorted(additional_interfaces),
+                                        _startup=True, _device_class=device_class, _device_number=device_number):
                         device_number += 1
 
-    def _construct_device(self, device_class, sys_path, device_number, additional_interfaces):
-        return construct_device(device_class, device_path=sys_path, device_number=device_number, config=self._config,
+    def _init_device_lifecycle(self):
+        self._lifecycle = DeviceLifecycle()
+        self._device_lock = self._lifecycle.lock
+        self._pending_device_retries = self._lifecycle.pending_retries
+        self._persistence_lock = threading.RLock()
+        self._stopping = False
+
+    def _construct_device(self, device_class, sys_path, device_number, additional_interfaces, epoch=None):
+        reserve = None if epoch is None else lambda serial: self._lifecycle.reserve_serial(epoch, serial, self._razer_devices)
+        quarantine = None if epoch is None else lambda device: self._lifecycle.quarantine(epoch, device)
+        return construct_device(device_class, epoch=epoch, reserve_serial=reserve,
+                                quarantine=quarantine,
+                                device_path=sys_path, device_number=device_number, config=self._config,
                                 persistence=self._persistence, testing=self._test_dir is not None,
                                 additional_interfaces=additional_interfaces, additional_methods=[],
                                 unknown_serial_counter=self._unknown_serial_counter)
 
-    def _register_device(self, sys_name, razer_device, startup=False):
+    def _register_device(self, sys_name, razer_device, startup=False, epoch=None):
         try:
             device_serial = read_registration_serial(razer_device, attempts=3 if startup else 1,
                                                      retry_delay=0.1 if startup else 0)
             if not device_serial:
                 logging.warning("Could not get serial for device {0}. Skipping".format(sys_name))
-                release_device(razer_device, rollback=True)
+                self._rollback_device(razer_device, epoch)
                 return False
+            if epoch is not None:
+                self._lifecycle.reserve_serial(epoch, device_serial, self._razer_devices)
             if isinstance(razer_device, DBusService):
                 razer_device._publish_dbus()
-            self._razer_devices.add(sys_name, device_serial, razer_device)
+            if epoch is None:
+                self._razer_devices.add(sys_name, device_serial, razer_device)
+            else:
+                with self._device_lock:
+                    if not self._lifecycle.current(epoch):
+                        raise DiscoveryCancelled()
+                    self._razer_devices.add(sys_name, device_serial, razer_device)
+                    epoch.published = True
+                    if isinstance(razer_device, DBusService):
+                        razer_device._construction_guard = None
         except BaseException:
-            release_device(razer_device, rollback=True)
+            self._rollback_device(razer_device, epoch)
             raise
         if not startup:
             self.device_added()
         return True
 
-    def _schedule_device_retry(self, device, retry_count, additional_interfaces, err):
+    def _rollback_device(self, device, epoch):
+        if not release_device(device, rollback=True) and epoch is not None:
+            self._lifecycle.quarantine(epoch, device)
+
+    def _schedule_device_retry(self, device, retry_count, additional_interfaces, err, epoch=None):
         with self._device_lock:
             sys_name = device.sys_name
             if self._stopping:
+                return
+            if epoch is not None and not self._lifecycle.current(epoch):
                 return
 
             if sys_name in self._pending_device_retries:
@@ -559,24 +585,35 @@ class RazerDaemon(DBusService):
                 log_method("Device %s is still not ready: %s. Retrying in %d seconds",
                            sys_name, err, retry_interval)
 
-            retry_token = object()
+            retry_token = SimpleNamespace(epoch=epoch)
             retry = threading.Timer(retry_interval, self._retry_add_device,
                                     args=(device, retry_count + 1, additional_interfaces, retry_token))
             retry.daemon = True
             self._pending_device_retries[sys_name] = (retry_token, retry)
-            retry.start()
+            self._lifecycle.workers.add(retry)
+            try:
+                retry.start()
+            except BaseException:
+                del self._pending_device_retries[sys_name]
+                self._lifecycle.workers.discard(retry)
+                raise
 
     def _retry_add_device(self, device, retry_count, additional_interfaces, retry_token):
-        with self._device_lock:
-            pending_retry = self._pending_device_retries.get(device.sys_name)
-            if pending_retry is None or pending_retry[0] is not retry_token:
-                return
-            del self._pending_device_retries[device.sys_name]
-
+        try:
+            with self._device_lock:
+                pending_retry = self._pending_device_retries.get(device.sys_name)
+                if pending_retry is None or pending_retry[0] is not retry_token:
+                    return
+                del self._pending_device_retries[device.sys_name]
+                epoch = retry_token.epoch
             if not self._stopping and os.path.exists(device.sys_path):
-                self._add_device(device, retry_count, additional_interfaces)
+                self._add_device(device, retry_count, additional_interfaces, _epoch=epoch)
+        finally:
+            with self._device_lock:
+                self._lifecycle.workers.discard(threading.current_thread())
 
-    def _add_device(self, device, retry_count=0, additional_interfaces=None):
+    def _add_device(self, device, retry_count=0, additional_interfaces=None, *,
+                    _epoch=None, _startup=False, _device_class=None, _device_number=None):
         """
         Add device event from udev
 
@@ -587,41 +624,53 @@ class RazerDaemon(DBusService):
         :param additional_interfaces: Additional USB interface paths for this device
         :type additional_interfaces: list[str] | None
         """
-        with self._device_lock:
-            if self._stopping or device.sys_name in self._pending_device_retries:
-                return
-            self._add_device_unlocked(device, retry_count, additional_interfaces)
-
-    def _add_device_unlocked(self, device, retry_count, additional_interfaces):
-        device_number = len(self._razer_devices)
-        for device_class in self._device_classes:
-            sys_name = device.sys_name
-            sys_path = device.sys_path
-
-            if sys_name in self._razer_devices:
-                continue
-
-            if device_class.match(sys_name, sys_path):  # Check it matches sys/ ID format and has device_type file
-                # Its a udev event so currently the device hasn't been chmodded yet
-                time.sleep(0.2)
-
-                try:
-                    razer_device = self._construct_device(device_class, sys_path, device_number, additional_interfaces)
-                except DeviceNotReadyError as err:
-                    self._schedule_device_retry(device, retry_count, additional_interfaces, err)
-                    return
-
-                self.logger.info('Found valid device.%d: %s', device_number, sys_name)
-
-                self._register_device(sys_name, razer_device)
-            else:
-                # Basically find the other usb interfaces
-                device_match = sys_name.split('.')[0]
-                for d in self._razer_devices:
-                    if device_match in d.device_id and d.device_id != sys_name:
-                        if not sys_path in d.dbus.additional_interfaces:
-                            d.dbus.additional_interfaces.append(sys_path)
-                            return
+        if isinstance(device, DiscoveryEvent):
+            _epoch, device = device.epoch, device.device
+        epoch = _epoch if _epoch is not None else self._lifecycle.observe(device)
+        if epoch is None:
+            return False
+        with self._lifecycle.gate(device.sys_name):
+            with self._device_lock:
+                if (not self._lifecycle.current(epoch) or epoch.sys_path != device.sys_path
+                        or device.sys_name in self._pending_device_retries
+                        or device.sys_name in self._razer_devices):
+                    return False
+                done = threading.Event()
+                self._lifecycle.inflight[done] = (threading.current_thread(), done)
+                device_number = len(self._razer_devices) if _device_number is None else _device_number
+            registered = False
+            try:
+                classes = [_device_class] if _device_class is not None else self._device_classes
+                for device_class in classes:
+                    if device_class.match(device.sys_name, device.sys_path):
+                        if not _startup and epoch.cancelled.wait(0.2):
+                            return False
+                        epoch.check()
+                        razer_device = self._construct_device(device_class, device.sys_path, device_number, additional_interfaces, epoch)
+                        self.logger.info('Found valid device.%d: %s', device_number, device.sys_name)
+                        registered = self._register_device(device.sys_name, razer_device, startup=_startup, epoch=epoch)
+                        return registered
+                    if not _startup:
+                        with self._device_lock:
+                            device_match = device.sys_name.split('.')[0]
+                            for sibling in self._razer_devices:
+                                if device_match in sibling.device_id and sibling.device_id != device.sys_name:
+                                    if device.sys_path not in sibling.dbus.additional_interfaces:
+                                        sibling.dbus.additional_interfaces.append(device.sys_path)
+                                        return False
+            except DiscoveryCancelled:
+                return False
+            except DeviceNotReadyError as err:
+                if _startup and self._test_dir is not None:
+                    raise
+                self._schedule_device_retry(device, retry_count, additional_interfaces, err, epoch)
+            finally:
+                if not epoch.published:
+                    self._lifecycle.release_claim(epoch)
+                with self._device_lock:
+                    self._lifecycle.inflight.pop(done, None)
+                    done.set()
+        return False
 
     def _remove_device(self, device):
         """
@@ -633,29 +682,40 @@ class RazerDaemon(DBusService):
         with self._device_lock:
             if self._stopping:
                 return
-            self._remove_device_unlocked(device)
-
-    def _remove_device_unlocked(self, device):
-        device_id = device.sys_name
-        pending_retry = self._pending_device_retries.pop(device_id, None)
+            epoch = self._lifecycle.retire(device.sys_name)
+            pending_retry = self._pending_device_retries.pop(device.sys_name, None)
+            try:
+                removed = self._razer_devices[device.sys_name]
+            except IndexError:
+                removed = None
+            if removed is not None:
+                del self._razer_devices[removed.device_id]
+                done = threading.Event()
+                self._lifecycle.inflight[done] = (threading.current_thread(), done)
         if pending_retry is not None:
             pending_retry[1].cancel()
-
+            if pending_retry[1] is not threading.current_thread() and pending_retry[1].ident is not None:
+                pending_retry[1].join()
+            with self._device_lock:
+                self._lifecycle.workers.discard(pending_retry[1])
+        if removed is None:
+            return
         try:
-            device = self._razer_devices[device_id]
-
-            device.dbus.close()
-            device.dbus.remove_from_connection()
-            self.write_persistence(self._persistence_file)
-            self.logger.warning("Removing %s", device_id)
-
-            # Delete device
-            del self._razer_devices[device.device_id]
-            self.device_removed()
-
-        except IndexError:  # Why didn't i set it up as KeyError
-            # It will return "extra" events for the additional usb interfaces bound to the driver
-            pass
+            with self._lifecycle.gate(device.sys_name):
+                try:
+                    if not release_device(removed.dbus, logger=self.logger) and epoch is not None:
+                        self._lifecycle.quarantine(epoch, removed.dbus)
+                    with self._persistence_lock:
+                        self._write_persistence(self._persistence_file, [*self._razer_devices, removed])
+                finally:
+                    if epoch is not None:
+                        self._lifecycle.release_claim(epoch)
+                    self.logger.warning('Removing %s', device.sys_name)
+                    self.device_removed()
+        finally:
+            with self._device_lock:
+                self._lifecycle.inflight.pop(done, None)
+                done.set()
 
     def _udev_input_event(self, device):
         """
@@ -666,6 +726,10 @@ class RazerDaemon(DBusService):
         """
         self.logger.debug('Device event [%s]: %s', device.action, device.device_path)
         if device.action == 'add':
+            epoch = self._lifecycle.observe(device)
+            if epoch is None:
+                return
+            device = DiscoveryEvent(device, epoch)
             with self._udev_collection_lock:
                 if self._collecting_udev:
                     self._collecting_udev_devices.append(device)
@@ -674,27 +738,72 @@ class RazerDaemon(DBusService):
                 self._collecting_udev_devices = [device]
                 self._collecting_udev = True
                 t = threading.Thread(target=self._collecting_udev_method, args=(device,))
-                t.start()
+                with self._device_lock:
+                    if self._stopping:
+                        self._collecting_udev_devices = []
+                        self._collecting_udev = False
+                        return
+                    self._lifecycle.workers.add(t)
+                    try:
+                        t.start()
+                    except BaseException:
+                        self._lifecycle.workers.discard(t)
+                        self._collecting_udev_devices = []
+                        self._collecting_udev = False
+                        raise
         elif device.action == 'remove':
             self._remove_device(device)
 
     def _collecting_udev_method(self, device):
-        time.sleep(2)  # delay to let udev add all devices that we want
+        self._lifecycle.stop_event.wait(2)  # delay to let udev add all sibling interfaces
         with self._udev_collection_lock:
             devices = self._collecting_udev_devices
             self._collecting_udev_devices = []
             self._collecting_udev = False
 
-        # Sort the devices
-        devices.sort(key=lambda x: x.sys_path, reverse=True)
-        for d in devices:
-            if not os.path.exists(d.sys_path):
-                continue
+        try:
+            devices.sort(key=lambda x: x.sys_path, reverse=True)
+            for d in devices:
+                if self._stopping or not os.path.exists(d.sys_path):
+                    continue
+                device_match = d.sys_name.split('.')[0]
+                additional_interfaces = sorted(alt.sys_path for alt in devices
+                                               if device_match in alt.sys_name and alt.sys_name != d.sys_name)
+                self._dispatch_device(d, additional_interfaces)
+        finally:
+            with self._device_lock:
+                self._lifecycle.workers.discard(threading.current_thread())
 
-            device_match = d.sys_name.split('.')[0]
-            additional_interfaces = sorted(alt.sys_path for alt in devices
-                                           if device_match in alt.sys_name and alt.sys_name != d.sys_name)
-            self._add_device(d, additional_interfaces=additional_interfaces)
+    def _dispatch_device(self, device, additional_interfaces):
+        if not isinstance(device, DiscoveryEvent):
+            epoch = self._lifecycle.observe(device)
+            if epoch is None:
+                return
+            device = DiscoveryEvent(device, epoch)
+        with self._device_lock:
+            epoch = device.epoch
+            if (not self._lifecycle.current(epoch) or epoch in self._lifecycle.discovery_workers
+                    or device.sys_name in self._pending_device_retries or device.sys_name in self._razer_devices):
+                return
+            worker = threading.Thread(target=self._run_discovery, args=(device, additional_interfaces))
+            self._lifecycle.discovery_workers[epoch] = worker
+            self._lifecycle.workers.add(worker)
+            try:
+                worker.start()
+            except BaseException:
+                del self._lifecycle.discovery_workers[epoch]
+                self._lifecycle.workers.discard(worker)
+                raise
+
+    def _run_discovery(self, device, additional_interfaces):
+        try:
+            self._add_device(device, additional_interfaces=additional_interfaces)
+        except Exception as err:
+            self.logger.warning('Could not discover device %s: %s', device.sys_name, err)
+        finally:
+            with self._device_lock:
+                self._lifecycle.discovery_workers.pop(device.epoch, None)
+                self._lifecycle.workers.discard(threading.current_thread())
 
     def run(self):
         """
@@ -728,12 +837,32 @@ class RazerDaemon(DBusService):
             self.logger.info('Stopping daemon on signal %d', signum)
 
         with self._device_lock:
+            if self._stopping:
+                return
             self._stopping = True
+            self._lifecycle.stopping = True
+            self._lifecycle.stop_event.set()
+            for epoch in self._lifecycle.epochs.values():
+                epoch.cancelled.set()
             retries = [pending_retry[1] for pending_retry in self._pending_device_retries.values()]
             self._pending_device_retries.clear()
+            workers = set(self._lifecycle.workers) | set(retries)
+            inflight = list(self._lifecycle.inflight.values())
 
         for retry in retries:
             retry.cancel()
+
+        autosave = getattr(self, '_autosave_persistence', None)
+        if autosave is not None:
+            autosave.close()
+
+        # Never hold a collection lock across a worker join or in-flight I/O.
+        for worker in workers:
+            if worker is not threading.current_thread() and worker.ident is not None:
+                worker.join()
+        for thread, done in inflight:
+            if thread is not threading.current_thread():
+                done.wait()
 
         # "Resume" all devices, in case they're still "suspended"
         # (lights off because of screensaver)
@@ -746,12 +875,16 @@ class RazerDaemon(DBusService):
 
         # Stop udev monitor
         self._udev_observer.send_stop()
+        if self._udev_observer is not threading.current_thread() and self._udev_observer.ident is not None:
+            self._udev_observer.join()
 
         for device in self._razer_devices:
-            try:
-                device.dbus.close()
-            except OSError as err:
-                self.logger.warning("Could not close a device while stopping: %s", err)
+            release_device(device.dbus, logger=self.logger)
+        for epoch, device in list(self._lifecycle.quarantined.items()):
+            if release_device(device, rollback=True, logger=self.logger):
+                with self._device_lock:
+                    self._lifecycle.quarantined.pop(epoch, None)
+                self._lifecycle.release_claim(epoch)
 
         # Write config
         self.write_persistence(self._persistence_file)

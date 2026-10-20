@@ -56,6 +56,8 @@ class DBusService(dbus.service.Object):
             self._publish_dbus()
 
     def _publish_dbus(self):
+        if self._locations:
+            return
         bus = dbus.SessionBus()
 
         # the constructor of BusName registers the bus, the returned object is not used but must be kept
@@ -64,7 +66,7 @@ class DBusService(dbus.service.Object):
         self.add_to_connection(bus, self._pending_object_path)
 
     def _unpublish_dbus(self):
-        if self._locations:
+        if getattr(self, '_locations', None):
             self.remove_from_connection()
 
     def add_dbus_method(self, interface_name, function_name, function, in_signature=None, out_signature=None, byte_arrays=False):

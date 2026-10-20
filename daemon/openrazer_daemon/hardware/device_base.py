@@ -17,7 +17,7 @@ from openrazer_daemon.dbus_services.service import DBusService
 import openrazer_daemon.dbus_services.dbus_methods
 from openrazer_daemon.misc import effect_sync
 from openrazer_daemon.misc.battery_notifier import BatteryManager as _BatteryManager
-from openrazer_daemon.misc.device_lifecycle import own_cleanup
+from openrazer_daemon.misc.device_lifecycle import allocate_unknown_serial, own_cleanup
 
 
 class DeviceNotReadyError(OSError):
@@ -86,6 +86,9 @@ class RazerDevice(DBusService):
         self._device_path = device_path
         self._device_number = device_number
         self.serial = self.get_serial()
+        reserve_serial = getattr(self, '_reserve_serial', None)
+        if reserve_serial is not None:
+            reserve_serial(self.serial)
 
         if self.USB_PID == 0x0f07:
             self.storage_name = "ChromaMug"
@@ -986,6 +989,9 @@ class RazerDevice(DBusService):
         :return: Full path to driver
         :rtype: str
         """
+        guard = getattr(self, '_construction_guard', None)
+        if guard is not None:
+            guard()
         return os.path.join(self._device_path, driver_filename)
 
     def get_serial(self):
@@ -1001,6 +1007,9 @@ class RazerDevice(DBusService):
             count = 0
             serial = ''
             while len(serial) == 0:
+                guard = getattr(self, '_construction_guard', None)
+                if guard is not None:
+                    guard()
                 if count >= 5:
                     break
 
@@ -1030,8 +1039,7 @@ class RazerDevice(DBusService):
                 self.logger.warning("Invalid serial number found, using a generated one.")
                 self.logger.warning("Original value: %s" % serial)
                 vid, pid = self.get_vid_pid()
-                idx = self._unknown_serial_counter.get((vid, pid), 0)
-                self._unknown_serial_counter[(vid, pid)] = idx + 1
+                idx = allocate_unknown_serial(self._unknown_serial_counter, (vid, pid))
                 serial = "UNKNOWN_{0:04X}{1:04X}_{2:04d}".format(vid, pid, idx)
 
             self._serial = serial.replace(' ', '_')
@@ -1045,7 +1053,7 @@ class RazerDevice(DBusService):
         :return: String of device mode and arg separated by colon, e.g. 0:0 or 3:0
         :rtype: str
         """
-        device_mode_path = os.path.join(self._device_path, 'device_mode')
+        device_mode_path = self.get_driver_path('device_mode')
         with open(device_mode_path, 'rb') as mode_file:
             count = 0
             mode = mode_file.read().strip()
@@ -1069,7 +1077,7 @@ class RazerDevice(DBusService):
         :param param: Device mode parameter
         :type param: int
         """
-        device_mode_path = os.path.join(self._device_path, 'device_mode')
+        device_mode_path = self.get_driver_path('device_mode')
         with open(device_mode_path, 'wb') as mode_file:
 
             # Do some validation (even though its in the driver)

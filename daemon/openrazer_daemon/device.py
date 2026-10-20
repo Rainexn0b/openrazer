@@ -111,6 +111,8 @@ class DeviceCollection(object):
             route = DeviceRoute(device_id, device_id)
         if route.device_id != device_id:
             raise ValueError('Route does not identify the registered device')
+        if device_id in self._id_map or device_serial in self._serial_map:
+            raise ValueError('Device ID or serial is already registered')
         identity = DeviceIdentity(route, device_serial, next(self._generations))
         device_object = Device(device_id, device_serial, device_dbus, identity)
         device_object.register_parent(self)
@@ -158,7 +160,7 @@ class DeviceCollection(object):
         :return: Items method from the id map
         :rtype: list of tuple of str, Device
         """
-        return self._id_map.items()
+        return list(self._id_map.items())
 
     def serial_items(self):
         """
@@ -167,7 +169,7 @@ class DeviceCollection(object):
         :return: Items method from the serial map
         :rtype: list of tuple of str, Device
         """
-        return self._serial_map.items()
+        return list(self._serial_map.items())
 
     def serials(self):
         """
@@ -241,7 +243,7 @@ class DeviceCollection(object):
         :return: Devices
         :rtype: list of Device
         """
-        return iter(self._id_map.values())
+        return iter(self.devices)
 
     @property
     def devices(self):
@@ -263,6 +265,6 @@ class DeviceCollection(object):
         :param msg: Messgae
         :type msg: tuple
         """
-        for child in self._id_map.values():
+        for child in list(self._id_map.values()):
             if child is not active_child:
                 child.notify_child(msg)

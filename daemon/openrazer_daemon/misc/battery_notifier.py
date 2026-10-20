@@ -8,6 +8,7 @@ import threading
 import datetime
 import time
 import subprocess
+from openrazer_daemon.misc.device_lifecycle import own_cleanup
 
 
 class BatteryNotifier(threading.Thread):
@@ -119,11 +120,12 @@ class BatteryManager(object):
     def __init__(self, parent, device_number, device_name):
         self._logger = logging.getLogger('razer.device{0}.batterymanager'.format(device_number))
         self._parent = parent
+        self._is_closed = True
 
         self._battery_thread = BatteryNotifier(parent, device_number, device_name)
-        self._battery_thread.start()
-
         self._is_closed = False
+        own_cleanup(parent, self.close)
+        self._battery_thread.start()
 
     def close(self):
         """
@@ -131,12 +133,12 @@ class BatteryManager(object):
         """
         if not self._is_closed:
             self._logger.debug("Closing Battery Manager")
-            self._is_closed = True
-
             self._battery_thread.shutdown = True
-            self._battery_thread.join(timeout=2)
+            if self._battery_thread.ident is not None:
+                self._battery_thread.join(timeout=2)
             if self._battery_thread.is_alive():
-                self._logger.error("Could not stop BatteryNotify thread")
+                raise RuntimeError('Could not stop BatteryNotify thread')
+            self._is_closed = True
 
     def __del__(self):
         self.close()

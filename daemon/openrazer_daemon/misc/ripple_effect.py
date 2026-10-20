@@ -8,6 +8,7 @@ import logging
 import math
 import threading
 import time
+from openrazer_daemon.misc.device_lifecycle import own_cleanup
 
 # pylint: disable=import-error
 from openrazer_daemon.keyboard import KeyboardColour
@@ -178,9 +179,10 @@ class RippleManager(object):
     def __init__(self, parent, device_number):
         self._logger = logging.getLogger('razer.device{0}.ripplemanager'.format(device_number))
         self._parent = parent
-        self._parent.register_observer(self)
-
         self._is_closed = False
+        self._ripple_thread = None
+        own_cleanup(parent, self.close)
+        self._parent.register_observer(self)
 
         self._ripple_thread = RippleEffectThread(self, device_number)
         self._ripple_thread.start()
@@ -245,12 +247,14 @@ class RippleManager(object):
         """
         if not self._is_closed:
             self._logger.debug("Closing Ripple Manager")
+            self._parent.remove_observer(self)
+            if self._ripple_thread is not None:
+                self._ripple_thread.shutdown = True
+                if self._ripple_thread.ident is not None:
+                    self._ripple_thread.join(timeout=2)
+                if self._ripple_thread.is_alive():
+                    raise RuntimeError('Could not stop RippleEffect thread')
             self._is_closed = True
-
-            self._ripple_thread.shutdown = True
-            self._ripple_thread.join(timeout=2)
-            if self._ripple_thread.is_alive():
-                self._logger.error("Could not stop RippleEffect thread")
 
     def __del__(self):
         self.close()

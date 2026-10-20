@@ -80,3 +80,18 @@ class DeviceIdentityTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.collection.add(self.device_id, 'NAGA', Mock(), route=DeviceRoute('other', 'other'))
         self.assertEqual(len(self.collection), 0)
+
+    def test_duplicate_id_or_serial_cannot_overwrite_an_owner(self):
+        identity = self.register()
+        for device_id, serial in ((self.device_id, 'OTHER'), ('other', identity.serial)):
+            with self.subTest(device_id=device_id, serial=serial), self.assertRaises(ValueError):
+                self.collection.add(device_id, serial, Mock())
+        self.assertTrue(self.collection.is_current(identity))
+        self.assertEqual(len(self.collection), 1)
+
+    def test_iteration_uses_a_snapshot_during_concurrent_membership_changes(self):
+        self.register()
+        iterator = iter(self.collection)
+        self.collection.remove(self.device_id)
+        self.collection.add('other', 'OTHER', Mock())
+        self.assertEqual([device.serial for device in iterator], ['NAGA'])

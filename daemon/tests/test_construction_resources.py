@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from openrazer_daemon.dbus_services.service import DBusService
 from openrazer_daemon.hardware.device_base import DeviceNotReadyError, RazerDevice
 from openrazer_daemon.hardware.mouse import RazerNagaV3ProWireless
-from openrazer_daemon.misc.device_lifecycle import construct_device, own_cleanup, release_device
+from openrazer_daemon.misc.device_lifecycle import DiscoveryGeneration, construct_device, own_cleanup, release_device
 
 
 class RetainedDevice(RazerDevice):
@@ -98,3 +98,30 @@ class ConstructionResourcesTest(unittest.TestCase):
                             monitor.return_value.join.assert_not_called()
                             effect.return_value.close.assert_called_once_with()
         self.assertEqual(trace, ['effects'])
+
+    def test_serial_claim_is_checked_before_mode_writes_or_background_resources(self):
+        class DriverDevice(RetainedDevice):
+            DRIVER_MODE = True
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(RazerDevice, 'set_device_mode') as mode:
+                with patch('openrazer_daemon.hardware.device_base.effect_sync.EffectSync') as effects:
+                    claim = Mock(side_effect=DeviceNotReadyError('serial owned'))
+                    with self.assertRaisesRegex(DeviceNotReadyError, 'serial owned'):
+                        construct_device(DriverDevice, reserve_serial=claim, **self.make_kwargs(temporary))
+                    claim.assert_called_once_with('SERIAL')
+                    mode.assert_not_called()
+                    effects.assert_not_called()
+
+    def test_cancelled_constructor_cannot_issue_next_mode_write(self):
+        class DriverDevice(RetainedDevice):
+            DRIVER_MODE = True
+
+        with tempfile.TemporaryDirectory() as temporary:
+            mode = Path(temporary) / 'device_mode'
+            mode.write_bytes(b'\x00\x00')
+            epoch = DiscoveryGeneration('id', temporary, 1)
+            with self.assertRaises(OSError):
+                construct_device(DriverDevice, epoch=epoch, reserve_serial=lambda serial: epoch.cancelled.set(),
+                                 **self.make_kwargs(temporary))
+            self.assertEqual(mode.read_bytes(), b'\x00\x00')
