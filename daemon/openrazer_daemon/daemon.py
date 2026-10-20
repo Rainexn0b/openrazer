@@ -30,6 +30,7 @@ from openrazer_daemon.dbus_services.service import DBusService
 from openrazer_daemon.device import DeviceCollection
 from openrazer_daemon.misc.screensaver_monitor import ScreensaverMonitor
 from openrazer_daemon.misc.autosave_persistence import PersistenceAutoSave
+from openrazer_daemon.misc.device_lifecycle import read_registration_serial
 
 
 DEVICE_RETRY_FAST_INTERVAL = 2
@@ -504,11 +505,7 @@ class RazerDaemon(DBusService):
                         break
 
                     try:
-                        razer_device = device_class(device_path=sys_path, device_number=device_number, config=self._config,
-                                                    persistence=self._persistence, testing=self._test_dir is not None,
-                                                    additional_interfaces=sorted(additional_interfaces),
-                                                    additional_methods=[],
-                                                    unknown_serial_counter=self._unknown_serial_counter)
+                        razer_device = self._construct_device(device_class, sys_path, device_number, sorted(additional_interfaces))
                     except DeviceNotReadyError as err:
                         if test_mode:
                             raise
@@ -516,22 +513,25 @@ class RazerDaemon(DBusService):
                         self._schedule_device_retry(device, 0, sorted(additional_interfaces), err)
                         continue
 
-                    # Wireless devices sometimes don't listen
-                    count = 0
-                    while count < 3:
-                        # Loop to get serial, exit early if it gets one
-                        device_serial = razer_device.get_serial()
-                        if len(device_serial) > 0:
-                            break
-                        time.sleep(0.1)
-                        count += 1
-                    else:
-                        logging.warning("Could not get serial for device {0}. Skipping".format(sys_name))
-                        continue
+                    if self._register_device(sys_name, razer_device, startup=True):
+                        device_number += 1
 
-                    self._razer_devices.add(sys_name, device_serial, razer_device)
+    def _construct_device(self, device_class, sys_path, device_number, additional_interfaces):
+        return device_class(device_path=sys_path, device_number=device_number, config=self._config,
+                            persistence=self._persistence, testing=self._test_dir is not None,
+                            additional_interfaces=additional_interfaces, additional_methods=[],
+                            unknown_serial_counter=self._unknown_serial_counter)
 
-                    device_number += 1
+    def _register_device(self, sys_name, razer_device, startup=False):
+        device_serial = read_registration_serial(razer_device, attempts=3 if startup else 1,
+                                                 retry_delay=0.1 if startup else 0)
+        if not device_serial:
+            logging.warning("Could not get serial for device {0}. Skipping".format(sys_name))
+            return False
+        self._razer_devices.add(sys_name, device_serial, razer_device)
+        if not startup:
+            self.device_added()
+        return True
 
     def _schedule_device_retry(self, device, retry_count, additional_interfaces, err):
         with self._device_lock:
@@ -599,25 +599,14 @@ class RazerDaemon(DBusService):
                 time.sleep(0.2)
 
                 try:
-                    razer_device = device_class(device_path=sys_path, device_number=device_number, config=self._config,
-                                                persistence=self._persistence, testing=self._test_dir is not None,
-                                                additional_interfaces=additional_interfaces, additional_methods=[],
-                                                unknown_serial_counter=self._unknown_serial_counter)
+                    razer_device = self._construct_device(device_class, sys_path, device_number, additional_interfaces)
                 except DeviceNotReadyError as err:
                     self._schedule_device_retry(device, retry_count, additional_interfaces, err)
                     return
 
                 self.logger.info('Found valid device.%d: %s', device_number, sys_name)
 
-                # Wireless devices sometimes don't listen
-                device_serial = razer_device.get_serial()
-
-                if len(device_serial) > 0:
-                    # Add Device
-                    self._razer_devices.add(sys_name, device_serial, razer_device)
-                    self.device_added()
-                else:
-                    logging.warning("Could not get serial for device {0}. Skipping".format(sys_name))
+                self._register_device(sys_name, razer_device)
             else:
                 # Basically find the other usb interfaces
                 device_match = sys_name.split('.')[0]
