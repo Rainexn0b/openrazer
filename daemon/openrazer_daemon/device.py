@@ -3,6 +3,9 @@
 """
 Class to hold a device and collections of them
 """
+from itertools import count
+
+from openrazer_daemon.misc.device_identity import DeviceIdentity, DeviceRoute
 
 
 class Device(object):
@@ -10,12 +13,13 @@ class Device(object):
     Razer Device (High level not dbus)
     """
 
-    def __init__(self, device_id, device_serial, device_dbus_object):
+    def __init__(self, device_id, device_serial, device_dbus_object, identity=None):
         self._parent = None
 
         self._id = device_id
         self._serial = device_serial
         self._dbus = device_dbus_object
+        self.identity = identity
         # Register as parent
         self._dbus.register_parent(self)
 
@@ -88,8 +92,9 @@ class DeviceCollection(object):
     def __init__(self):
         self._id_map = {}
         self._serial_map = {}
+        self._generations = count(1)
 
-    def add(self, device_id, device_serial, device_dbus):
+    def add(self, device_id, device_serial, device_dbus, *, route=None):
         """
         Add device to collection
 
@@ -102,11 +107,26 @@ class DeviceCollection(object):
         :param device_dbus: Device's DBus object
         :type device_dbus: openrazer_daemon.hardware.device_base.__RazerDevice
         """
-        device_object = Device(device_id, device_serial, device_dbus)
+        if route is None:
+            route = DeviceRoute(device_id, device_id)
+        if route.device_id != device_id:
+            raise ValueError('Route does not identify the registered device')
+        identity = DeviceIdentity(route, device_serial, next(self._generations))
+        device_object = Device(device_id, device_serial, device_dbus, identity)
         device_object.register_parent(self)
 
         self._id_map[device_id] = device_object
         self._serial_map[device_serial] = device_object
+
+    def is_current(self, identity):
+        """Check exact registration ownership without I/O; caller owns locking.
+
+        Both maps must still belong to this record. An equal-looking record
+        reconstructed by a caller or issued by a different collection is stale.
+        """
+        device = self._id_map.get(identity.route.device_id)
+        return (device is not None and device.identity is identity
+                and self._serial_map.get(identity.serial) is device)
 
     def remove(self, key):
         """
