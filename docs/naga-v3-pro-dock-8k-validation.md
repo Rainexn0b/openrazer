@@ -1,6 +1,6 @@
 # Local Dock/8 kHz Validation Record
 
-Started: 2026-10-20. Status: Phases 0 and 1 complete; Phase 2 next. This is not a
+Started: 2026-10-20. Status: Phases 0 and 1 complete; Phase 2 in progress. This is not a
 hardware acceptance or remote-upgrade approval record.
 
 ## Source And Worktree Preservation
@@ -197,11 +197,112 @@ directory described above. Test JSON includes the final source manifest/log hash
 | `phase1-quality.json` | `09add213e81ef72620bba0c4b2365d38275ee982e6abf58332edb7d41f405c72` |
 | `phase1-generation-indexed.json` | `2512c675816f52bc1ce638aaf8fb6189dbc4209b601c6445d63894686e1f4222` |
 
+## Phase 2 Foundation Checkpoint
+
+Status: protocol/profile/identity boundaries and harness design complete; lifecycle
+consolidation remains open. **Phase 2 is not complete.** Final tested source:
+`59f34e148e46914c5dd05391e7d5baac8816e95d`. The original 122-test entry run
+passed before these refactors; its source/profile inventory is preserved.
+
+| Local checkpoint | Change |
+| --- | --- |
+| `560d6663` | Extract the existing packet/class/command matcher shared by mouse/accessory send loops; retain timing, five attempts, legacy busy-as-success, and error mappings |
+| `bc20da7f` | Separate reusable Naga settings from physical wired/receiver policies; restrict discovery to locally defined concrete physical device classes; make endpoint registration deterministic/repeatable |
+| `d46fb0d9` | Attach immutable internal route/generation records to collection registrations; add exact-record ownership checks and fake D-Bus coverage for both direct Naga profiles |
+| `59f34e14` | Correct a test-fixture module-name inference issue for pylint without adding a suppression or changing coverage |
+
+The new GCC/Clang sanitized protocol tests compile the real matcher **and both
+real send loops** with fake USB/mutex/delay primitives. They exercise packet,
+class, and command mismatches, all 256 response statuses, transport failures,
+retry counts, and unchanged legacy correlation fields. They do not claim that
+legacy busy handling is safe for a future dock relay; that policy stays separate.
+
+Registry tests exclude imported helpers, unrelated classes, abstract classes,
+profiles, private helpers, logical children, and duplicate aliases. The shared
+Naga profile contains the existing settings but no direct driver-mode or input
+matching policy and no receiver monitor. Physical classes retain their names,
+VID/PIDs, direct mode behavior, and capability/settings values.
+
+Internal route records distinguish direct physical IDs from explicit child,
+parent-serial, and slot IDs. Per-collection registration generations and exact
+record ownership reject stale replug, removed, reconstructed, and cross-collection
+identities. These checks are **not yet connected to lifecycle workers**. They do
+not implement serial handover, parent-child cascade removal, duplicate-serial
+arbitration, or the public `getTransportInfo` contract.
+
+The fake Naga D-Bus test uses both existing direct profiles. It verifies their
+50,000-DPI limit, mode endpoints, scroll options, accepted 125/500/1000 Hz writes,
+rejected 8000 Hz writes, and absence of transport metadata. It also establishes
+an important baseline detail: these direct profiles do not currently advertise
+the optional `getSupportedPollRates` endpoint. Client property access raises
+`NotImplementedError`. The contract document now distinguishes that current
+behavior from its future additive advertisement; the refactor does not add it.
+
+The [accessory harness design](naga-v3-pro-accessory-harness-design.md) specifies
+source-derived publication, allocation/attribute/parse/start/mode failures,
+reference balance, sibling detach orders, queued work, and teardown checks. It
+records the inspected probe defects and Firefly V2 Pro protocol discrepancy.
+Its new behavioral regressions must land with Phase 3 fixes, not as xfails or
+supposedly passing Phase 2 coverage.
+
+### Validation
+
+| Check | Result |
+| --- | --- |
+| Complete isolated source run | **135 passed, zero skips**; no ignored destructor exceptions or tracebacks |
+| Pre-refactor physical profiles | All 276 class capability/settings inventories unchanged |
+| Constructor API/settings comparison | All 276 complete constructors produce the same effective endpoint signatures/callback names and settings with I/O/workers stubbed |
+| Existing compat coverage | Original 55 focused regressions retained and passing in the full run |
+| Kernel modules | All four build strictly on both current Clang and LTS GCC configurations |
+| C/Python formatting, errors-only pylint, strict client typing | Pass; mypy checks 13 files |
+| Byte compilation / whitespace | Pass |
+| Generated fixtures / AppStream / PID metadata | 276 fixture hashes and AppStream unchanged; no missing README/udev PIDs |
+
+The API inventory uses the same validation-only script on an immutable Phase 2
+entry snapshot and current source. D-Bus publication, command methods, worker
+factories, and restores are stubbed before constructors run. This compares API
+construction, not real transport behavior; the direct Naga fake-bus test supplies
+an additional real D-Bus check. No desktop/system bus or live sysfs is used.
+
+The first quality run found pylint could not infer `__name__` on the dynamically
+constructed registry-test module. The test now uses its known module-name string;
+the complete quality suite and source suite were re-run successfully. Retain
+the earlier failed quality report rather than overwriting it.
+
+Kernel builds used `d46fb0d9`; its driver tree equals final source's tree
+`62aeb88c53e4531b052610786707904513ca0fd4`. The existing Clang 23.1.1 versus
+23.1.3 compiler-version notice remains the only mainline build warning; LTS has
+no warnings. These are compilation results, not DKMS/runtime acceptance.
+
+### Durable Evidence
+
+Stored alongside the earlier reports in the Git common directory:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase2-entry.json` | `b7e2b13528b4fe12a9f33bcb178a32a381de6c148ee2c34a4f400c56dc1a968f` |
+| `phase2-source-tests-final.json` | `c2c50d2bb0d140ea24e108c7ed464afc43ea6a29e49f9dedf3ef756dac7b51f7` |
+| `phase2-quality-final.json` | `09add213e81ef72620bba0c4b2365d38275ee982e6abf58332edb7d41f405c72` |
+| `phase2-kernel-builds.json` | `0df690f6725486c0140274ff6921bce314f3d740b7d85f0a3ba976b53b3aa724` |
+| `phase2-generation.json` | `9fea22fce7aae9b4fdcda95ae5503c8e56ce9578771d0648020c7314458d5e5f` |
+| `phase2-profile-api.json` | `6ddf8f991918bfd5c03d309047d01776b133b13c2eb27fb55a8fd13bd8b677da` |
+
+### Remaining Phase 2 Work
+
+Existing startup and hotplug paths still duplicate construction/registration and
+hold the collection lock across blocking work. Partial-construction rollback and
+owned cancellation/joins are not yet consolidated. Keep the existing entry points
+until a shared lifecycle helper has explicit tests for late callbacks,
+remove-during-construction, unrelated-device progress, failed construction,
+serial collisions, and shutdown. Successful-path factoring and any discovered
+failure-path repairs must be separately reviewable; do not claim those safety
+repairs were already supplied by the profile/identity refactors.
+
 ## Outstanding Gates
 
-Phase 2 ownership refactors, dock transport/identity APIs, dock driver support,
+Remaining Phase 2 lifecycle work, dock transport/identity APIs, dock driver support,
 control-panel changes, candidate packages, and every physical acceptance scenario
-are pending. Phase 1 kernel compilation is not validation of the still-unwritten
+are pending. Current kernel compilation is not validation of the still-unwritten
 dock implementation. The package recipes' original 55-test manifests and Naga
 Control pins remain unchanged; coordinated candidate manifest/pin/installer work
 is still required before package acceptance. No candidate is installed, approved,

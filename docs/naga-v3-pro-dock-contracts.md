@@ -45,6 +45,10 @@ and all old clients. Never use a generation as authorization across bus owners.
 Expose metadata via a client property/capability rather than display-name tests.
 
 Use existing `getSupportedPollRates`/`supported_poll_rates` for supported choices.
+The baseline direct Naga profiles validate their fixed rate set but do not yet
+export that optional endpoint: client access currently raises
+`NotImplementedError`. Phase 2 preserves this API absence. Adding its
+advertisement later is an explicit additive capability change, not a refactor.
 Direct Naga routes retain `[125, 500, 1000]`; the characterized dock profile can
 offer `[125, 500, 1000, 2000, 4000, 8000]` only after its software and hardware
 gates. Values do not establish effective input frequency without measurement.
