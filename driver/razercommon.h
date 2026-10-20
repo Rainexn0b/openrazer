@@ -153,6 +153,9 @@ unsigned char razer_calculate_crc(struct razer_report *report);
 struct razer_report get_razer_report(unsigned char command_class, unsigned char command_id, unsigned char data_size);
 void print_erroneous_report(struct hid_device *hdev, struct razer_report* report, const char *message);
 
+/* Bounds-check the payload and clamp stage count; return -EIO on truncation. */
+ssize_t razer_parse_dpi_stages(const struct razer_report *response, char *buf, unsigned char max_stages);
+
 /* Borrowed from drivers/hid/usbhid/usbhid.h */
 #define	hid_to_usb_dev(hid_dev) \
 	to_usb_device(hid_dev->dev.parent->parent)

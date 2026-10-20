@@ -3394,10 +3394,6 @@ static ssize_t razer_attr_read_dpi_stages(struct device *dev, struct device_attr
     struct razer_mouse_device *device = dev_get_drvdata(dev);
     struct razer_report request = {0};
     struct razer_report response = {0};
-    unsigned char stages_count;
-    ssize_t count;                 // bytes written
-    unsigned int i;                // iterator over stages_count
-    unsigned char *args;           // pointer to the next dpi value in response.arguments
     int err;
 
     request = razer_chroma_misc_get_dpi_stages(VARSTORE);
@@ -3506,24 +3502,7 @@ static ssize_t razer_attr_read_dpi_stages(struct device *dev, struct device_attr
     // 03    third DPI stage
     // ...
 
-    stages_count = response.arguments[2];
-
-    buf[0] = response.arguments[1];
-
-    count = 1;
-    args = response.arguments + 4;
-    for (i = 0; i < stages_count; i++) {
-        // Check that we don't read past response.data_size
-        if (args + 4 > response.arguments + response.data_size) {
-            break;
-        }
-
-        memcpy(buf + count, args, 4);
-        count += 4;
-        args += 7;
-    }
-
-    return count;
+    return razer_parse_dpi_stages(&response, buf, RAZER_MOUSE_MAX_DPI_STAGES);
 }
 
 /**

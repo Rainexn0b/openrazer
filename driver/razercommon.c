@@ -161,6 +161,38 @@ void print_erroneous_report(struct hid_device *hdev, struct razer_report* report
              report->arguments[12], report->arguments[13], report->arguments[14], report->arguments[15]);
 }
 
+/**
+ * Decode DPI stages into the sysfs format: active stage followed by X/Y pairs.
+ * The active byte is preserved; model-specific index policy belongs to callers.
+ * Validate the entire requested prefix before writing any output, including
+ * the actual payload length rather than just the fixed arguments allocation.
+ */
+ssize_t razer_parse_dpi_stages(const struct razer_report *response, char *buf, unsigned char max_stages)
+{
+    unsigned int stages_count;
+    unsigned int i;
+    unsigned int offset;
+
+    if (response->data_size < 3 || response->data_size > sizeof(response->arguments))
+        return -EIO;
+
+    stages_count = response->arguments[2];
+    if (stages_count > max_stages)
+        stages_count = max_stages;
+
+    for (i = 0; i < stages_count; ++i) {
+        offset = 4 + i * 7;
+        if (offset + 4 > response->data_size)
+            return -EIO;
+    }
+
+    buf[0] = response->arguments[1];
+    for (i = 0; i < stages_count; ++i)
+        memcpy(buf + 1 + i * 4, response->arguments + 4 + i * 7, 4);
+
+    return 1 + stages_count * 4;
+}
+
 int razer_send_control_msg_old_device(struct hid_device *hdev, const void *data, uint value, uint index, uint size, ulong wait)
 {
     struct usb_device *usb_dev = hid_to_usb_dev(hdev);
