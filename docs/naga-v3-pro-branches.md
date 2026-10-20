@@ -44,3 +44,7 @@ do not establish any additional idle/wake or other hardware acceptance.
 Future improvements follow the [local dock and 8 kHz implementation plan](naga-v3-pro-dock-8k-implementation-plan.md).
 Compat remains the authoritative baseline; reference-derived changes require
 local regression/hardware validation and explicit approval before remote promotion.
+
+Local implementation is on `naga-v3-pro-compat-dock-dev` in the separate
+`openrazer-dock-dev` worktree. See the [validation record](naga-v3-pro-dock-8k-validation.md)
+for completed source checkpoints; this local branch is not the published baseline.

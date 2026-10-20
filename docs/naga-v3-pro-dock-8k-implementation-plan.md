@@ -1,11 +1,18 @@
 # Naga V3 Pro Dock And 8 kHz Implementation Plan
 
 Date: 2026-10-20.
-Status: local implementation started; Phase 0 recorded, Phase 1 in progress.
+Status: Phases 0 and 1 complete locally; Phase 2 is next.
 Implementation was requested after this plan was created. Installation/hardware
 operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
+
+Checkpoint: 122 isolated source tests pass with zero skips. The Phase 1 C source
+builds all four modules against both available kernel/header configurations;
+276 generated fixtures and AppStream remain byte-for-byte reproducible. These
+are source/software results only: dock support, candidate packages, and physical
+acceptance have not been implemented or approved. Detailed results and the
+compiler-version notice are retained in the validation record.
 
 ## 1. Authority, Scope, And Promotion Policy
 
@@ -115,12 +122,12 @@ late work must be fenced by identity/generation before any hardware mutation.
 
 ### Phase 1: Independent Safety And Correctness Improvements
 
-- [ ] Port DPI-stage count/buffer bounds protection, preserving validation of
+- [x] Port DPI-stage count/buffer bounds protection, preserving validation of
   the response's actual payload length; test malformed, oversized, and truncated reports.
-- [ ] Correct effect-sync pulsate/random-ripple dispatch with isolated regression tests.
-- [ ] Review active-stage DPI persistence updates and test restart/profile behavior
+- [x] Correct effect-sync pulsate/random-ripple dispatch with isolated regression tests.
+- [x] Review active-stage DPI persistence updates and test restart/profile behavior
   before adopting them; never persist a rejected write as applied.
-- [ ] Adopt fake-driver reset improvements only with deterministic tests proving
+- [x] Adopt fake-driver reset improvements only with deterministic tests proving
   reset works under its read-only directory layout and clears stale bytes.
 
 Reference starting points: `68ea99b3` (DPI bounds), `2e3cec1b` (effect/test fixes),
