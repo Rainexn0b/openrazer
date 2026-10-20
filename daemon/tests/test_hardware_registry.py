@@ -22,10 +22,11 @@ class HardwareRegistryTest(unittest.TestCase):
             self.assertEqual(cls.DEVICE_ROLE, 'physical')
 
     def test_helpers_aliases_imports_abstract_profiles_and_children_are_excluded(self):
-        module = types.ModuleType('openrazer_registry_fixture')
+        module_name = 'openrazer_registry_fixture'
+        module = types.ModuleType(module_name)
 
         def device(name, role='physical'):
-            cls = type(name, (RazerDevice,), {'__module__': module.__name__, 'DEVICE_ROLE': role, 'USB_VID': 0x1532, 'USB_PID': 0x00E8})
+            cls = type(name, (RazerDevice,), {'__module__': module_name, 'DEVICE_ROLE': role, 'USB_VID': 0x1532, 'USB_PID': 0x00E8})
             setattr(module, name, cls)
             return cls
 
@@ -36,9 +37,9 @@ class HardwareRegistryTest(unittest.TestCase):
         device('_Private')
         device('Abstract').__abstractmethods__ = frozenset({'unimplemented'})
         module.Imported = mouse.RazerNagaV3ProWired
-        module.Helper = type('Helper', (), {'__module__': module.__name__})
+        module.Helper = type('Helper', (), {'__module__': module_name})
         module.Error = OSError
-        with patch.dict(sys.modules, {module.__name__: module}), patch.object(hardware, 'HARDWARE_MODULES', [module.__name__]):
+        with patch.dict(sys.modules, {module_name: module}), patch.object(hardware, 'HARDWARE_MODULES', [module_name]):
             self.assertEqual(hardware.get_device_classes(), [physical])
 
     def test_naga_profile_has_settings_without_direct_transport_policy(self):
