@@ -30,7 +30,7 @@ from openrazer_daemon.dbus_services.service import DBusService
 from openrazer_daemon.device import DeviceCollection
 from openrazer_daemon.misc.screensaver_monitor import ScreensaverMonitor
 from openrazer_daemon.misc.autosave_persistence import PersistenceAutoSave
-from openrazer_daemon.misc.device_lifecycle import read_registration_serial
+from openrazer_daemon.misc.device_lifecycle import construct_device, read_registration_serial, release_device
 
 
 DEVICE_RETRY_FAST_INTERVAL = 2
@@ -517,18 +517,25 @@ class RazerDaemon(DBusService):
                         device_number += 1
 
     def _construct_device(self, device_class, sys_path, device_number, additional_interfaces):
-        return device_class(device_path=sys_path, device_number=device_number, config=self._config,
-                            persistence=self._persistence, testing=self._test_dir is not None,
-                            additional_interfaces=additional_interfaces, additional_methods=[],
-                            unknown_serial_counter=self._unknown_serial_counter)
+        return construct_device(device_class, device_path=sys_path, device_number=device_number, config=self._config,
+                                persistence=self._persistence, testing=self._test_dir is not None,
+                                additional_interfaces=additional_interfaces, additional_methods=[],
+                                unknown_serial_counter=self._unknown_serial_counter)
 
     def _register_device(self, sys_name, razer_device, startup=False):
-        device_serial = read_registration_serial(razer_device, attempts=3 if startup else 1,
-                                                 retry_delay=0.1 if startup else 0)
-        if not device_serial:
-            logging.warning("Could not get serial for device {0}. Skipping".format(sys_name))
-            return False
-        self._razer_devices.add(sys_name, device_serial, razer_device)
+        try:
+            device_serial = read_registration_serial(razer_device, attempts=3 if startup else 1,
+                                                     retry_delay=0.1 if startup else 0)
+            if not device_serial:
+                logging.warning("Could not get serial for device {0}. Skipping".format(sys_name))
+                release_device(razer_device, rollback=True)
+                return False
+            if isinstance(razer_device, DBusService):
+                razer_device._publish_dbus()
+            self._razer_devices.add(sys_name, device_serial, razer_device)
+        except BaseException:
+            release_device(razer_device, rollback=True)
+            raise
         if not startup:
             self.device_added()
         return True

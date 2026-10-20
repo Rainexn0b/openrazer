@@ -17,6 +17,7 @@ from openrazer_daemon.dbus_services.service import DBusService
 import openrazer_daemon.dbus_services.dbus_methods
 from openrazer_daemon.misc import effect_sync
 from openrazer_daemon.misc.battery_notifier import BatteryManager as _BatteryManager
+from openrazer_daemon.misc.device_lifecycle import own_cleanup
 
 
 class DeviceNotReadyError(OSError):
@@ -142,6 +143,7 @@ class RazerDevice(DBusService):
                 raise DeviceNotReadyError(*err.args) from err
 
         self._effect_sync = effect_sync.EffectSync(self, device_number)
+        own_cleanup(self, self._effect_sync.close)
 
         self._is_closed = False
 
@@ -1116,6 +1118,7 @@ class RazerDevice(DBusService):
         Initializes the BatteryManager using the provided name
         """
         self._battery_manager = _BatteryManager(self, self._device_number, self.getDeviceName())  # pylint: disable=no-member
+        own_cleanup(self, self._battery_manager.close)
         self._battery_manager.active = self.config.getboolean('Startup', 'battery_notifier', fallback=False)
         self._battery_manager.frequency = self.config.getint('Startup', 'battery_notifier_freq', fallback=10 * 60)
         self._battery_manager.percent = self.config.getint('Startup', 'battery_notifier_percent', fallback=33)

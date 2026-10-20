@@ -8,6 +8,7 @@ import re
 from openrazer_daemon.hardware.device_base import RazerDeviceBrightnessSuspend as _RazerDeviceBrightnessSuspend
 from openrazer_daemon.misc.key_event_management import KeyboardKeyManager as _KeyboardKeyManager, GamepadKeyManager as _GamepadKeyManager, OrbweaverKeyManager as _OrbweaverKeyManager
 from openrazer_daemon.misc.ripple_effect import RippleManager as _RippleManager
+from openrazer_daemon.misc.device_lifecycle import own_cleanup as _own_cleanup
 
 
 class _MacroKeyboard(_RazerDeviceBrightnessSuspend):
@@ -27,6 +28,7 @@ class _MacroKeyboard(_RazerDeviceBrightnessSuspend):
         # Methods are loaded into DBus by this point
 
         self.key_manager = _KeyboardKeyManager(self._device_number, self.event_files, self, use_epoll=True, testing=self._testing)
+        _own_cleanup(self, self.key_manager.close)
 
     def _close(self):
         """
@@ -52,6 +54,7 @@ class _RippleKeyboard(_MacroKeyboard):
             raise RuntimeError("Cannot use RippleKeyboard without matrix capabilities")
 
         self.ripple_manager = _RippleManager(self, self._device_number)
+        _own_cleanup(self, self.ripple_manager.close)
 
         # we need to set the effect to ripple (if needed) after the ripple manager has started
         # otherwise it doesn't work
@@ -617,6 +620,7 @@ class RazerHuntsmanV3Pro(_RazerDeviceBrightnessSuspend):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.key_manager = _KeyboardKeyManager(self._device_number, self.event_files, self, use_epoll=True, testing=self._testing)
+        _own_cleanup(self, self.key_manager.close)
 
     def _close(self):
         """
@@ -649,6 +653,7 @@ class RazerHuntsmanV3ProTKL(_RazerDeviceBrightnessSuspend):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.key_manager = _KeyboardKeyManager(self._device_number, self.event_files, self, use_epoll=True, testing=self._testing)
+        _own_cleanup(self, self.key_manager.close)
 
     def _close(self):
         """
@@ -681,6 +686,7 @@ class RazerHuntsmanV3ProMini(_RazerDeviceBrightnessSuspend):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.key_manager = _KeyboardKeyManager(self._device_number, self.event_files, self, use_epoll=True, testing=self._testing)
+        _own_cleanup(self, self.key_manager.close)
 
     def _close(self):
         """
@@ -2430,6 +2436,7 @@ class RazerHuntsmanV3Pro8KHz(_RazerDeviceBrightnessSuspend):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.key_manager = _KeyboardKeyManager(self._device_number, self.event_files, self, use_epoll=True, testing=self._testing)
+        _own_cleanup(self, self.key_manager.close)
 
     def _close(self):
         """

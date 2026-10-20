@@ -12,6 +12,7 @@ from openrazer_daemon.hardware.device_base import (
     RazerDeviceBrightnessSuspend as __RazerDeviceBrightnessSuspend,
 )
 from openrazer_daemon.misc import mouse_monitor
+from openrazer_daemon.misc.device_lifecycle import own_cleanup as _own_cleanup
 
 
 class RazerViperMini(__RazerDevice):
@@ -1091,6 +1092,7 @@ class RazerNagaV3ProWireless(RazerNagaV3ProWired):
         super().__init__(*args, **kwargs)
 
         self._mouse_monitor = mouse_monitor.MouseMonitor(kwargs.get('device_number'), self)
+        _own_cleanup(self, self._stop_mouse_monitor)
         self._mouse_monitor.start()
 
     def set_device_mode(self, mode_id, param):
@@ -1111,11 +1113,15 @@ class RazerNagaV3ProWireless(RazerNagaV3ProWired):
                 self.disable_notify = False
                 self.disable_persistence = False
 
-    def close(self):
-        if not self._is_closed and self._mouse_monitor is not None:
+    def _stop_mouse_monitor(self):
+        if self._mouse_monitor is not None:
             self._mouse_monitor.shutdown = True
             if self._mouse_monitor.ident is not None:
                 self._mouse_monitor.join()
+
+    def close(self):
+        if not self._is_closed:
+            self._stop_mouse_monitor()
 
         super().close()
 

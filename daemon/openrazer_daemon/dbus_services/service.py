@@ -10,6 +10,7 @@ Service Object for DBus
 import types
 import dbus
 import dbus.service
+from openrazer_daemon.misc.device_lifecycle import own_cleanup
 
 
 def copy_func(function_reference, name=None):
@@ -49,12 +50,22 @@ class DBusService(dbus.service.Object):
         # We could pass (bus, object_path) here, but we rather register the object manually.
         super().__init__()
 
+        self._pending_object_path = object_path
+        own_cleanup(self, self._unpublish_dbus)
+        if not getattr(self, '_defer_dbus_registration', False):
+            self._publish_dbus()
+
+    def _publish_dbus(self):
         bus = dbus.SessionBus()
 
         # the constructor of BusName registers the bus, the returned object is not used but must be kept
         self.bus_name_obj = dbus.service.BusName(self.BUS_NAME, bus)
 
-        self.add_to_connection(bus, object_path)
+        self.add_to_connection(bus, self._pending_object_path)
+
+    def _unpublish_dbus(self):
+        if self._locations:
+            self.remove_from_connection()
 
     def add_dbus_method(self, interface_name, function_name, function, in_signature=None, out_signature=None, byte_arrays=False):
         """
