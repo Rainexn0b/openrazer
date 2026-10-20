@@ -46,6 +46,7 @@ class RazerDevice(DBusService):
     DPI_MAX: Optional[int] = None
     SCROLL_MODE_VERSION: Optional[int] = None
     DRIVER_MODE = False
+    DEVICE_ROLE = 'physical'
 
     WAVE_DIRS = (1, 2)
 
@@ -252,14 +253,14 @@ class RazerDevice(DBusService):
             }
         }
 
-        for m in methods:
+        for m in sorted(methods, key=lambda method: method[:2]):
             self.logger.debug("Adding {}.{} method to DBus".format(m[0], m[1]))
             self.add_dbus_method(m[0], m[1], m[2], in_signature=m[3], out_signature=m[4])
 
         # this check is separate from the rest because backlight effects don't have prefixes in their names
         if 'set_static_effect' in self.METHODS or 'bw_set_static' in self.METHODS:
             self.zone["backlight"]["present"] = True
-            for m in effect_methods["backlight_chroma"]:
+            for m in sorted(effect_methods["backlight_chroma"], key=lambda method: method[:2]):
                 self.logger.debug("Adding {}.{} method to DBus".format(m[0], m[1]))
                 self.add_dbus_method(m[0], m[1], m[2], in_signature=m[3], out_signature=m[4])
 
@@ -269,7 +270,7 @@ class RazerDevice(DBusService):
                     or 'set_' + i + '_active' in self.METHODS \
                     or 'set_' + i + '_on' in self.METHODS:
                 self.zone[i]["present"] = True
-                for m in effect_methods[i]:
+                for m in sorted(effect_methods[i], key=lambda method: method[:2]):
                     self.logger.debug("Adding {}.{} method to DBus".format(m[0], m[1]))
                     self.add_dbus_method(m[0], m[1], m[2], in_signature=m[3], out_signature=m[4])
 
@@ -1153,7 +1154,7 @@ class RazerDevice(DBusService):
             if isinstance(potential_function, types.FunctionType) and hasattr(potential_function, 'endpoint') and potential_function.endpoint:
                 available_functions[potential_function.__name__] = potential_function
 
-        self.methods_internal.extend(self.METHODS)
+        self.methods_internal = list(dict.fromkeys(self.methods_internal + self.METHODS))
         for method_name in self.methods_internal:
             try:
                 new_function = available_functions[method_name]

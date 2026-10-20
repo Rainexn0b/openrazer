@@ -1050,14 +1050,10 @@ class RazerNagaV2ProWireless(RazerNagaV2ProWired):
     METHODS = RazerNagaV2ProWired.METHODS + ['set_charge_effect', 'set_charge_colour']
 
 
-class RazerNagaV3ProWired(RazerNagaV2ProWired):
-    """
-    Class for the Razer Naga V3 Pro (Wired)
-    """
-    EVENT_FILE_REGEX = re.compile(r'.*Razer_Naga_V3_Pro_.*-(if0(1|2)-event-kbd|event-mouse)')
-    USB_PID = 0x00E7
+class _NagaV3ProProfile(RazerNagaV2ProWired):
+    """Shared settings only; no receiver monitor or direct-route mode policy."""
+    DEVICE_ROLE = 'profile'
     DPI_MAX = 50000
-    DRIVER_MODE = True
     SCROLL_MODE_VERSION = 2
     METHODS = RazerNagaV2ProWired.METHODS + [
         # Scroll wheel controls
@@ -1067,6 +1063,16 @@ class RazerNagaV3ProWired(RazerNagaV2ProWired):
         # Scroll wheel
         'get_scroll_brightness', 'set_scroll_brightness', 'set_scroll_wave', 'set_scroll_static', 'set_scroll_spectrum',
         'set_scroll_none', 'set_scroll_reactive', 'set_scroll_breath_random', 'set_scroll_breath_single', 'set_scroll_breath_dual']
+
+
+class RazerNagaV3ProWired(_NagaV3ProProfile):
+    """
+    Class for the Razer Naga V3 Pro (Wired)
+    """
+    DEVICE_ROLE = 'physical'
+    EVENT_FILE_REGEX = re.compile(r'.*Razer_Naga_V3_Pro_.*-(if0(1|2)-event-kbd|event-mouse)')
+    USB_PID = 0x00E7
+    DRIVER_MODE = True
 
 
 class RazerNagaV3ProWireless(RazerNagaV3ProWired):
