@@ -1,6 +1,6 @@
 # Local Dock/8 kHz Validation Record
 
-Started: 2026-10-20. Status: Phases 0, 1, and 2 complete locally; Phase 3 next. This is not a
+Started: 2026-10-20. Status: Phases 0, 1, and 2 complete locally; Phase 3 in progress. This is not a
 hardware acceptance or remote-upgrade approval record.
 
 ## Source And Worktree Preservation
@@ -435,9 +435,119 @@ The earlier 175-test reports (`lifecycle-final-tests.json`, `lifecycle-stress.js
 are retained as intermediate evidence, not overwritten. Final tests, quality,
 API comparison, regeneration, and all ten stress repeats were rerun on `c3d4aefa`.
 
+## Phase 3 Accessory Safety Foundation
+
+Date: 2026-10-21. Status: existing accessory probe/sysfs/HID lifetime checkpoint
+validated locally; **Phase 3 remains incomplete**. Tested and built source:
+`0c9f4a7395ab691f9297cf4b3eef0f2306a05f91`.
+
+### Implementation
+
+Private data is initialized and bound before any attribute is published. Cached
+brightness defaults are set before visibility, preserving their existing values
+and control-interface scope. A bounded per-interface ledger records only
+successfully created attributes. Removal unwinds that exact prefix in reverse
+order instead of recalculating a second, drifted model table.
+
+This fixes partial-probe leaks, preserves the real attribute/mode/parse/start
+error, and removes the free-and-return-zero failure path. An inherited `EEXIST`
+file is not removed as if the failed create had acquired it. The ledger has an
+explicit 64-attribute capacity, fails closed with `-E2BIG`, and currently needs at
+most 32 entries per interface; capacity exhaustion is tested, not unchecked.
+
+The same tracked cleanup fixes the old Firefly V2 Pro teardown protocol mismatch
+and missing effect-attribute removals without changing probe's control selector.
+Successful teardown drains sysfs, stops HID while private state remains valid,
+clears driver data, then frees once. Failed `hid_hw_start` relies on HID core's
+own failed-start unwind, not an invalid extra stop. Raw/input callbacks now handle
+missing private data or an unconfigured input target without dereferencing NULL.
+
+The driver still uses the existing control-interface rules, interface matching,
+legacy accessory command timing/status handling, attribute definitions and creation
+sequence. Normal HID forwarding and the existing synthetic PROG1 marker behavior
+are preserved; no input translation, mouse model, relay file, mode bypass, or
+poll-rate capability was added. Direct mouse, keyboard, and common protocol source
+files remain byte-for-byte unchanged from this phase's entry point.
+
+### Source-Derived Harness And Scope
+
+`daemon/tests/test_accessory_probe.py` compiles the real private structure,
+initialization, creation/removal helpers and macro, probe, disconnect, device-type
+reader, input callbacks, raw event, and match function. PID/attribute definitions
+come from source; the tested failure paths are not handwritten replacement probes.
+
+Each compiler executes **1,751 cases** over all 28 accessory PIDs plus an unknown
+PID, all three protocol values, allocation failure, every attribute-creation
+position with `EACCES`/`ENOSPC`/`EEXIST`, mode/parse/start errors, ledger capacity,
+double-disconnect, unrelated/raw payload handling, and missing-input callbacks.
+Real type-reader calls run during publication/removal to verify initialized data.
+
+Explicit pthread barriers exercise a reader blocked during attribute removal and
+a raw callback blocked during HID quiescence. Other cases cover both sibling
+detach orders on an existing multi-interface accessory and two independent Dock
+Pro USB parents. They verify balanced ownership and no cross-parent interference.
+No sleep-based race timing or core dumps are required.
+
+These are fake sysfs/HID callback-drain contracts, not actual USB, kernfs, HID-core
+scheduling, or firmware acceptance. Protocol combinations invoked directly in
+the harness are failure-injection inputs, not expanded binding rules. Dock Pro's
+existing secondary-interface exclusion is explicitly retained. There is no
+interface-shared relay state or notification worker yet, so their reference and
+work-cancellation cases remain pending rather than being counted as passed.
+
+The initial red harness attempt incorrectly expected a cached brightness default
+on non-control interfaces. That test assumption was corrected to preserve the
+baseline scope, before any production fix. The retained corrected red run then
+reproduced the actual missing-private-data publication fault with both compilers.
+Use `phase3-red-accessory-probe-corrected.log` as the red evidence, not the initial
+fixture-assumption failure.
+
+### Software Validation
+
+| Check | Result |
+| --- | --- |
+| Entry source run | 178 passed before product changes |
+| Final isolated source run | **180 passed, zero skips**; no tracebacks or ignored destructor exceptions |
+| Original compat focused suite | **55 passed**, independently re-run |
+| Accessory C harness | GCC and Clang, `-Wall -Wextra -Werror`, ASan/UBSan; 1,751 cases each |
+| Harness repeats | Ten runs of both compilers: 20 sanitized executions, 35,020 case invocations |
+| Kernel modules, current headers | All four build with `KCFLAGS='-Wall -Werror'`, `LLVM=1`, `7.2.10-1-cachyos` |
+| Kernel modules, LTS headers | All four build with `KCFLAGS='-Wall -Werror'`, GCC, `6.18.55-2-cachyos-lts` |
+| Formatting / typing / lint / bytecode / whitespace | Project checks pass; strict client/create-fake-device mypy checks 13 files |
+| Generated files / PID metadata | All 276 fixtures and AppStream unchanged; README/udev checks pass |
+| Preserved behavior audit | Accessory declarations/creation sequence, control selector, match and command-policy functions unchanged; production daemon/client trees and direct/common driver files unchanged |
+
+Both kernel builds use complete committed driver tree
+`8da2d331b81933f67ba67472a7e17603c218a39f`, not the earlier Phase 2 C tree.
+The only current-kernel build notice remains Clang 23.1.1 (kernel) versus 23.1.3
+(available compiler); the LTS build has no warnings. Complete logs and module hashes
+are retained. No modules were loaded or installed.
+
+### Durable Phase 3 Evidence
+
+New phase artifacts are under:
+
+```text
+<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-21/
+```
+
+Earlier evidence stays in the unchanged `2026-10-20` directory. The test JSON
+contains the source manifest and full log hashes; no previous evidence is overwritten.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase3-entry.json` | `5fc3107fb9ac9d25e057b0295094bd5582b7f72bddaaae552f69b48790346e5f` |
+| `phase3-red-accessory-probe-corrected.log` | `15fcf8a13c43fd399c22d2f531a44c7dba8ec2cd00efc4460050dc2a30774f74` |
+| `phase3-safety-tests.json` | `c1ea63658baf9ee5cb42484dddc8cd6502be1fe7891e7fe0a49adb7c31863d47` |
+| `phase3-safety-kernel-builds.json` | `eb1aa045e7cb0cd8f03304dcb1b34a4b6c4680991079732bed41e1f0badfea2d` |
+| `phase3-safety-quality.json` | `581a1a88cf70384ad801988537cbdf91d8e01f6da4d9f550bb51a08a2e543d50` |
+| `phase3-safety-generation.json` | `e07e6a87c794a56ee0566cad1b79da78ab688aa15f12210b34cad2398219e713` |
+| `phase3-safety-stress.json` | `79f89030cf3b2d10430b8c74cdc958a52a0d5e4f9e6f97571f31229012344a71` |
+| `phase3-safety-preserved-behavior.json` | `4aed70933775d1afc2ec31d3edee6ff23a369d806cd9a27c5d9ec8695c7a5d6d` |
+
 ## Outstanding Gates
 
-Phase 3 dock kernel transport and accessory lifetime repairs, public dock
+Remaining Phase 3 dock relay/shared-state/notification ownership, public dock
 transport/identity APIs, dock driver support,
 control-panel changes, candidate packages, and every physical acceptance scenario
 are pending. Current kernel compilation is not validation of the still-unwritten

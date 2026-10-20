@@ -1,16 +1,16 @@
 # Naga V3 Pro Dock And 8 kHz Implementation Plan
 
 Created: 2026-10-20. Last updated: 2026-10-21.
-Status: Phases 0, 1, and 2 complete locally; Phase 3 is next.
+Status: Phases 0, 1, and 2 complete locally; Phase 3 in progress.
 Implementation was requested after this plan was created. Installation/hardware
 operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 178 isolated source tests pass with zero skips; the original 55 compat
-tests pass independently and 16 lifecycle race tests pass ten repeated runs.
-The unchanged C source
-builds all four modules against both available kernel/header configurations;
+Checkpoint: 180 isolated source tests pass with zero skips; the original 55 compat
+tests pass independently. The new accessory probe/teardown harness passes 1,751
+cases with each of GCC and Clang under ASan/UBSan, including ten repeat runs.
+The current C source builds all four modules against both available kernel/header configurations;
 276 physical profile API/settings inventories match the Phase 2 entry checkpoint,
 and generated fixtures/AppStream remain byte-for-byte reproducible. These
 are source/software results only: dock support, candidate packages, and physical
@@ -162,7 +162,8 @@ The internal identity records describe registrations and distinguish physical
 from explicit parent/slot routes. Discovery generations now fence queued and
 in-flight lifecycle work; no public dock transport API or child discovery is
 enabled. The [accessory harness design](naga-v3-pro-accessory-harness-design.md)
-specifies Phase 3 red/green tests; those kernel fixes remain unimplemented.
+specifies Phase 3 red/green tests. Its existing-accessory lifetime subset is now
+validated; relay/shared-state ownership and transport fixes remain pending.
 
 **Exit:** direct-device behavior, APIs, generated metadata, and focused tests
 retain existing transport capabilities and successful-path behavior. Intentional
@@ -178,6 +179,10 @@ their own regressions; they are not presented as behavior-preserving refactors.
 - [ ] Publish initialized state before sysfs; return actual probe errors and
   unwind attributes, HID ownership, queued work, and references on every failure.
   Do not copy the reference probe's free-and-return-zero failure path.
+  - [x] Existing accessory probe/sysfs/HID lifetime foundation, including exact
+    owned-prefix rollback, real errors, initialized callback data, and callback
+    drain tests. See source checkpoint `0c9f4a73` and its validation record.
+  - [ ] Extend that ownership to the forthcoming relay/shared state and queued work.
 - [ ] Separate physical dock controls from mouse relay controls. Preserve dock
   lighting and default input forwarding; verify interface ownership/capabilities.
 - [ ] Implement the Naga V3 scroll protocol v2, Smart Reel payload, 50,000-DPI handling,
@@ -190,6 +195,10 @@ their own regressions; they are not presented as behavior-preserving refactors.
 
 **Exit:** sanitized C harnesses and strict builds pass for all four modules on
 both intended GCC/Clang kernel configurations; no modules have been loaded yet.
+
+Current checkpoint validates the existing accessory safety foundation only.
+Relay commands, shared link/DPI identity state, notifications, and 8 kHz controls
+are still pending. Phase 3 is not complete and docked-Naga support is not enabled.
 
 ### Phase 4: Dock Daemon And Python Client
 

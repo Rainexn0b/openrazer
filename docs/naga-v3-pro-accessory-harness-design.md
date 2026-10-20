@@ -1,8 +1,10 @@
 # Accessory Probe And Teardown Harness Design
 
-Status: Phase 2 design, 2026-10-20. The behavioral tests below land **with** the
-Phase 3 fixes; this document does not claim that current accessory probe safety
-is accepted. No devices need to be attached and no kernel modules are loaded.
+Created as a Phase 2 design on 2026-10-20. Updated 2026-10-21: the existing
+accessory probe/sysfs/HID lifetime subset is implemented and validated at
+`0c9f4a73`. Shared-state, relay, notification-work, and link identity rows below
+remain design requirements for later Phase 3 work. No kernel modules were loaded
+and no physical acceptance is implied.
 
 ## Source-Derived Harness
 
@@ -60,10 +62,11 @@ cleanup compensates for driver-owned sysfs or work leaks.
 | Link down or unavailable | No cleanup query to a known-disconnected mouse; distinguish explicit down from transient read failure |
 | Reprobe after failure | No stale pointers, attributes, slot identity, or generation from the previous attempt |
 
-Sweep all supported accessory PIDs with protocols `0`, keyboard, and mouse for
-probe/remove symmetry, plus an unsupported PID for default handling. Make the
-existing Firefly V2 Pro probe/remove protocol discrepancy an explicit Phase 3
-regression rather than quietly altering unrelated behavior in Phase 2.
+The implemented harness sweeps all 28 accessory PIDs with protocols `0`, keyboard,
+and mouse, plus an unknown PID for default handling. Its tracked cleanup covers
+the Firefly V2 Pro probe/remove protocol discrepancy without changing the original
+probe control-interface or binding policy. Some protocol combinations deliberately
+invoke probe directly for failure injection; they do not add real HID bindings.
 
 ## Protocol And Relay Tests
 
@@ -80,13 +83,15 @@ same fake run to detect regressions to dock lighting and default input forwardin
 
 ## Known Baseline Defects And Landing Policy
 
-Current accessory probe publishes sysfs before binding driver data, frees state
-on parse/start/attribute failure while returning the initial zero result, does
-not unwind partially created attributes there, and directly returns on a required
-mode-write failure. These are inspected defects, not passing hardware evidence.
+Before `0c9f4a73`, accessory probe published sysfs before binding driver data, freed state
+on parse/start/attribute failure while returning the initial zero result, did
+not unwind partially created attributes there, and directly returned on a required
+mode-write failure. Those defects are now covered by the source-derived safety
+harness and fixed locally; they were not accepted as passing baseline behavior.
 
-Land each corresponding failing regression together with its Phase 3 ownership
-fix. Keep the real-body harness extraction current when helpers are factored;
+The implemented probe regressions landed with their fix. Land each remaining
+relay/shared-state regression together with its Phase 3 ownership fix. Keep the
+real-body harness extraction current when helpers are factored;
 record red/green evidence locally. Never xfail/skip a required lifetime check or
 mark the Phase 3 gate complete using this design document alone.
 
