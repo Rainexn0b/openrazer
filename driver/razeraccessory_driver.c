@@ -2474,6 +2474,11 @@ static int razer_input_configured(struct hid_device *hdev, struct hid_input *hi)
     struct razer_accessory_device *device = hid_get_drvdata(hdev);
     int ret;
 
+    if (!device || !hi->input)
+        return -ENODEV;
+    if (!device->input)
+        device->input = hi->input;
+
     ret = razer_setup_input(device->input, hdev);
     if (ret) {
         hid_err(hdev, "magicmouse setup input failed (%d)\n", ret);
@@ -2492,7 +2497,7 @@ static int razer_input_mapping(struct hid_device *hdev, struct hid_input *hi, st
 {
     struct razer_accessory_device *device = hid_get_drvdata(hdev);
 
-    if (!device->input)
+    if (device && !device->input)
         device->input = hi->input;
 
     return 0;
@@ -2528,12 +2533,45 @@ static bool razer_accessory_match(struct hid_device *hdev, bool ignore_special_d
     return true;
 }
 
+static int razer_accessory_create_device_file(struct device *device, const struct device_attribute *attr)
+{
+    struct razer_accessory_device *dev = dev_get_drvdata(device);
+    int err;
+
+    if (dev->num_attributes >= ARRAY_SIZE(dev->attributes))
+        return -E2BIG;
+
+    err = device_create_file(device, attr);
+    if (err)
+        return err;
+
+    dev->attributes[dev->num_attributes++] = attr;
+    return 0;
+}
+
+static void razer_accessory_remove_device_files(struct hid_device *hdev)
+{
+    struct razer_accessory_device *dev = hid_get_drvdata(hdev);
+
+    /* Remove only files this interface published, draining their active readers. */
+    while (dev->num_attributes)
+        device_remove_file(&hdev->dev, dev->attributes[--dev->num_attributes]);
+}
+
+/* Preserve the real creation error; the shared macro discards it. */
+#undef CREATE_DEVICE_FILE
+#define CREATE_DEVICE_FILE(device, attr) \
+do { \
+    err = razer_accessory_create_device_file(device, attr); \
+    if (err) \
+        goto exit_remove; \
+} while (0)
+
 /**
  * Probe method is ran whenever a device is binded to the driver
  */
 static int razer_accessory_probe(struct hid_device *hdev, const struct hid_device_id *id)
 {
-    int retval = 0;
     unsigned char expected_protocol = USB_INTERFACE_PROTOCOL_MOUSE;
     struct usb_interface *intf = to_usb_interface(hdev->dev.parent);
     struct usb_device *usb_dev = interface_to_usbdev(intf);
@@ -2548,6 +2586,7 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
 
     // Init data
     razer_accessory_init(dev, intf, hdev);
+    hid_set_drvdata(hdev, dev);
 
     switch(usb_dev->descriptor.idProduct) {
     case USB_DEVICE_ID_RAZER_CORE:
@@ -2589,6 +2628,19 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
     }
 
     if(dev->usb_interface_protocol == expected_protocol) {
+        switch (usb_dev->descriptor.idProduct) {
+        case USB_DEVICE_ID_RAZER_FIREFLY_HYPERFLUX:
+        case USB_DEVICE_ID_RAZER_FIREFLY_V2:
+        case USB_DEVICE_ID_RAZER_FIREFLY_V2_PRO:
+        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA:
+        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_EXTENDED:
+        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_3XL:
+        case USB_DEVICE_ID_RAZER_STRIDER_CHROMA:
+            /* Initialize cached brightness before readers can see the file. */
+            dev->saved_brightness = 0xFF;
+            break;
+        }
+
         CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_version);                               // Get driver version
         CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_test);                                  // Test mode
         CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_device_type);                           // Get string of device type
@@ -2626,19 +2678,6 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_fully_charged_matrix_effect_breath);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_fully_charged_matrix_effect_static);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_fully_charged_matrix_effect_none);
-            break;
-        }
-
-        switch(usb_dev->descriptor.idProduct) {
-        case USB_DEVICE_ID_RAZER_FIREFLY_HYPERFLUX:
-        case USB_DEVICE_ID_RAZER_FIREFLY_V2:
-        case USB_DEVICE_ID_RAZER_FIREFLY_V2_PRO:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_EXTENDED:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_3XL:
-        case USB_DEVICE_ID_RAZER_STRIDER_CHROMA:
-            // Device initial brightness is always 100% anyway
-            dev->saved_brightness = 0xFF;
             break;
         }
 
@@ -2764,232 +2803,50 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
             // Needs to be in "Driver" mode just to function
             err = razer_set_device_mode(dev, 0x03, 0x00);
             if (err)
-                return err;
+                goto exit_remove;
             break;
         }
     }
 
-    hid_set_drvdata(hdev, dev);
-    dev_set_drvdata(&hdev->dev, dev);
-
-    if(hid_parse(hdev)) {
-        hid_err(hdev, "parse failed\n");
-        goto exit_free;
+    err = hid_parse(hdev);
+    if (err) {
+        hid_err(hdev, "parse failed: %d\n", err);
+        goto exit_remove;
     }
 
-    if (hid_hw_start(hdev, HID_CONNECT_DEFAULT)) {
-        hid_err(hdev, "hw start failed\n");
-        goto exit_free;
+    err = hid_hw_start(hdev, HID_CONNECT_DEFAULT);
+    if (err) {
+        hid_err(hdev, "hw start failed: %d\n", err);
+        goto exit_remove;
     }
 
     usb_disable_autosuspend(usb_dev);
 
     return 0;
 
-exit_free:
+exit_remove:
+    razer_accessory_remove_device_files(hdev);
+    hid_set_drvdata(hdev, NULL);
     kfree(dev);
-    return retval;
+    return err;
 }
+
+#undef CREATE_DEVICE_FILE
 
 /**
  * Unbind function
  */
 static void razer_accessory_disconnect(struct hid_device *hdev)
 {
-    unsigned char expected_protocol = USB_INTERFACE_PROTOCOL_MOUSE;
-    struct razer_accessory_device *dev;
-    struct usb_interface *intf = to_usb_interface(hdev->dev.parent);
-    struct usb_device *usb_dev = interface_to_usbdev(intf);
+    struct razer_accessory_device *dev = hid_get_drvdata(hdev);
 
-    dev = hid_get_drvdata(hdev);
+    if (!dev)
+        return;
 
-    switch(usb_dev->descriptor.idProduct) {
-    case USB_DEVICE_ID_RAZER_CORE:
-    case USB_DEVICE_ID_RAZER_FIREFLY_V2:
-    case USB_DEVICE_ID_RAZER_FIREFLY_V2_PRO:
-    case USB_DEVICE_ID_RAZER_KRAKEN_KITTY_EDITION:
-    case USB_DEVICE_ID_RAZER_MOUSE_BUNGEE_V3_CHROMA:
-    case USB_DEVICE_ID_RAZER_BASE_STATION_V2_CHROMA:
-    case USB_DEVICE_ID_RAZER_THUNDERBOLT_4_DOCK_CHROMA:
-    case USB_DEVICE_ID_RAZER_CHARGING_PAD_CHROMA:
-    case USB_DEVICE_ID_RAZER_RAPTOR_27:
-    case USB_DEVICE_ID_RAZER_CHROMA_ADDRESSABLE_RGB_CONTROLLER:
-        expected_protocol = 0;
-        break;
-
-    case USB_DEVICE_ID_RAZER_FIREFLY:
-    case USB_DEVICE_ID_RAZER_FIREFLY_HYPERFLUX:
-    case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA:
-    case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_EXTENDED:
-    case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_3XL:
-    case USB_DEVICE_ID_RAZER_CHROMA_MUG:
-    case USB_DEVICE_ID_RAZER_CHROMA_HDK:
-    case USB_DEVICE_ID_RAZER_CHROMA_BASE:
-    case USB_DEVICE_ID_RAZER_MOUSE_DOCK:
-    case USB_DEVICE_ID_RAZER_LAPTOP_STAND_CHROMA_V2:
-    case USB_DEVICE_ID_RAZER_STRIDER_CHROMA:
-    case USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO:
-        expected_protocol = USB_INTERFACE_PROTOCOL_MOUSE;
-        break;
-
-    case USB_DEVICE_ID_RAZER_NOMMO_PRO:
-    case USB_DEVICE_ID_RAZER_NOMMO_CHROMA:
-    case USB_DEVICE_ID_RAZER_CORE_X_CHROMA:
-    case USB_DEVICE_ID_RAZER_LAPTOP_STAND_CHROMA:
-    case USB_DEVICE_ID_RAZER_LIANLI_O11_DYNAMIC:
-    case USB_DEVICE_ID_RAZER_TOMAHAWK_ATX:
-        expected_protocol = USB_INTERFACE_PROTOCOL_KEYBOARD;
-        break;
-    }
-
-    if(dev->usb_interface_protocol == expected_protocol) {
-        device_remove_file(&hdev->dev, &dev_attr_version);                               // Get driver version
-        device_remove_file(&hdev->dev, &dev_attr_test);                                  // Test mode
-        device_remove_file(&hdev->dev, &dev_attr_device_type);                           // Get string of device type
-        device_remove_file(&hdev->dev, &dev_attr_device_mode);                           // Get string of device mode
-        device_remove_file(&hdev->dev, &dev_attr_device_serial);                         // Get string of device serial
-        device_remove_file(&hdev->dev, &dev_attr_firmware_version);                      // Get string of device fw version
-
-        device_remove_file(&hdev->dev, &dev_attr_matrix_custom_frame);                   // Custom effect frame
-        device_remove_file(&hdev->dev, &dev_attr_matrix_effect_none);                    // No effect
-        device_remove_file(&hdev->dev, &dev_attr_matrix_effect_static);                  // Static effect
-        device_remove_file(&hdev->dev, &dev_attr_matrix_effect_breath);                  // Breathing effect
-        device_remove_file(&hdev->dev, &dev_attr_matrix_effect_custom);                  // Custom effect
-        device_remove_file(&hdev->dev, &dev_attr_matrix_brightness);                     // Brightness
-
-        switch(usb_dev->descriptor.idProduct) {
-        case USB_DEVICE_ID_RAZER_CHARGING_PAD_CHROMA:
-            device_remove_file(&hdev->dev, &dev_attr_charging_led_brightness);           // Charging effects
-            device_remove_file(&hdev->dev, &dev_attr_charging_matrix_effect_wave);
-            device_remove_file(&hdev->dev, &dev_attr_charging_matrix_effect_spectrum);
-            device_remove_file(&hdev->dev, &dev_attr_charging_matrix_effect_breath);
-            device_remove_file(&hdev->dev, &dev_attr_charging_matrix_effect_static);
-            device_remove_file(&hdev->dev, &dev_attr_charging_matrix_effect_none);
-            device_remove_file(&hdev->dev, &dev_attr_fast_charging_led_brightness);
-            device_remove_file(&hdev->dev, &dev_attr_fast_charging_matrix_effect_wave);
-            device_remove_file(&hdev->dev, &dev_attr_fast_charging_matrix_effect_spectrum);
-            device_remove_file(&hdev->dev, &dev_attr_fast_charging_matrix_effect_breath);
-            device_remove_file(&hdev->dev, &dev_attr_fast_charging_matrix_effect_static);
-            device_remove_file(&hdev->dev, &dev_attr_fast_charging_matrix_effect_none);
-            device_remove_file(&hdev->dev, &dev_attr_fully_charged_led_brightness);
-            device_remove_file(&hdev->dev, &dev_attr_fully_charged_matrix_effect_wave);
-            device_remove_file(&hdev->dev, &dev_attr_fully_charged_matrix_effect_spectrum);
-            device_remove_file(&hdev->dev, &dev_attr_fully_charged_matrix_effect_breath);
-            device_remove_file(&hdev->dev, &dev_attr_fully_charged_matrix_effect_static);
-            device_remove_file(&hdev->dev, &dev_attr_fully_charged_matrix_effect_none);
-            break;
-        }
-
-        switch(usb_dev->descriptor.idProduct) {
-        case USB_DEVICE_ID_RAZER_FIREFLY_HYPERFLUX:
-        case USB_DEVICE_ID_RAZER_FIREFLY_V2:
-        case USB_DEVICE_ID_RAZER_FIREFLY_V2_PRO:
-        case USB_DEVICE_ID_RAZER_CORE:
-        case USB_DEVICE_ID_RAZER_CORE_X_CHROMA:
-        case USB_DEVICE_ID_RAZER_NOMMO_CHROMA:
-        case USB_DEVICE_ID_RAZER_NOMMO_PRO:
-        case USB_DEVICE_ID_RAZER_FIREFLY:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_EXTENDED:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_3XL:
-        case USB_DEVICE_ID_RAZER_STRIDER_CHROMA:
-        case USB_DEVICE_ID_RAZER_CHROMA_MUG:
-        case USB_DEVICE_ID_RAZER_CHROMA_BASE:
-        case USB_DEVICE_ID_RAZER_CHROMA_HDK:
-        case USB_DEVICE_ID_RAZER_CHROMA_ADDRESSABLE_RGB_CONTROLLER:
-        case USB_DEVICE_ID_RAZER_KRAKEN_KITTY_EDITION:
-        case USB_DEVICE_ID_RAZER_MOUSE_BUNGEE_V3_CHROMA:
-        case USB_DEVICE_ID_RAZER_BASE_STATION_V2_CHROMA:
-        case USB_DEVICE_ID_RAZER_THUNDERBOLT_4_DOCK_CHROMA:
-        case USB_DEVICE_ID_RAZER_CHARGING_PAD_CHROMA:
-        case USB_DEVICE_ID_RAZER_MOUSE_DOCK:
-        case USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO:
-        case USB_DEVICE_ID_RAZER_RAPTOR_27:
-        case USB_DEVICE_ID_RAZER_LAPTOP_STAND_CHROMA:
-        case USB_DEVICE_ID_RAZER_LAPTOP_STAND_CHROMA_V2:
-        case USB_DEVICE_ID_RAZER_LIANLI_O11_DYNAMIC:
-        case USB_DEVICE_ID_RAZER_TOMAHAWK_ATX:
-            device_remove_file(&hdev->dev, &dev_attr_matrix_effect_spectrum);            // Spectrum effect
-            break;
-        }
-
-        switch(usb_dev->descriptor.idProduct) {
-        case USB_DEVICE_ID_RAZER_FIREFLY:
-        case USB_DEVICE_ID_RAZER_FIREFLY_V2:
-        case USB_DEVICE_ID_RAZER_STRIDER_CHROMA:
-        case USB_DEVICE_ID_RAZER_CORE:
-        case USB_DEVICE_ID_RAZER_CORE_X_CHROMA:
-        case USB_DEVICE_ID_RAZER_CHROMA_MUG:
-        case USB_DEVICE_ID_RAZER_CHROMA_HDK:
-        case USB_DEVICE_ID_RAZER_CHROMA_BASE:
-        case USB_DEVICE_ID_RAZER_NOMMO_PRO:
-        case USB_DEVICE_ID_RAZER_NOMMO_CHROMA:
-        case USB_DEVICE_ID_RAZER_CHROMA_ADDRESSABLE_RGB_CONTROLLER:
-        case USB_DEVICE_ID_RAZER_KRAKEN_KITTY_EDITION:
-        case USB_DEVICE_ID_RAZER_MOUSE_BUNGEE_V3_CHROMA:
-        case USB_DEVICE_ID_RAZER_BASE_STATION_V2_CHROMA:
-        case USB_DEVICE_ID_RAZER_THUNDERBOLT_4_DOCK_CHROMA:
-        case USB_DEVICE_ID_RAZER_CHARGING_PAD_CHROMA:
-        case USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO:
-        case USB_DEVICE_ID_RAZER_RAPTOR_27:
-        case USB_DEVICE_ID_RAZER_LAPTOP_STAND_CHROMA:
-        case USB_DEVICE_ID_RAZER_LAPTOP_STAND_CHROMA_V2:
-        case USB_DEVICE_ID_RAZER_LIANLI_O11_DYNAMIC:
-        case USB_DEVICE_ID_RAZER_TOMAHAWK_ATX:
-            device_remove_file(&hdev->dev, &dev_attr_matrix_effect_wave);                // Wave effect
-            break;
-        }
-
-        switch(usb_dev->descriptor.idProduct) {
-        case USB_DEVICE_ID_RAZER_FIREFLY_HYPERFLUX:
-        case USB_DEVICE_ID_RAZER_FIREFLY_V2:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_EXTENDED:
-        case USB_DEVICE_ID_RAZER_GOLIATHUS_CHROMA_3XL:
-        case USB_DEVICE_ID_RAZER_STRIDER_CHROMA:
-        case USB_DEVICE_ID_RAZER_FIREFLY:
-        case USB_DEVICE_ID_RAZER_CORE:
-        case USB_DEVICE_ID_RAZER_CORE_X_CHROMA:
-        case USB_DEVICE_ID_RAZER_LAPTOP_STAND_CHROMA:
-            device_remove_file(&hdev->dev, &dev_attr_matrix_effect_reactive);            // Reactive
-            device_remove_file(&hdev->dev, &dev_attr_matrix_reactive_trigger);           // Reactive trigger
-            break;
-        }
-
-        switch(usb_dev->descriptor.idProduct) {
-        case USB_DEVICE_ID_RAZER_CHROMA_MUG:
-            device_remove_file(&hdev->dev, &dev_attr_is_mug_present);                    // Is cup present
-            device_remove_file(&hdev->dev, &dev_attr_matrix_effect_blinking);            // Blinking effect
-            break;
-        }
-
-        switch(usb_dev->descriptor.idProduct) {
-        case USB_DEVICE_ID_RAZER_KRAKEN_KITTY_EDITION:
-            device_remove_file(&hdev->dev, &dev_attr_matrix_effect_starlight);
-            break;
-        }
-
-        switch(usb_dev->descriptor.idProduct) {
-        case USB_DEVICE_ID_RAZER_CHROMA_ADDRESSABLE_RGB_CONTROLLER:
-            device_remove_file(&hdev->dev, &dev_attr_reset_channels);
-            device_remove_file(&hdev->dev, &dev_attr_channel1_size);
-            device_remove_file(&hdev->dev, &dev_attr_channel2_size);
-            device_remove_file(&hdev->dev, &dev_attr_channel3_size);
-            device_remove_file(&hdev->dev, &dev_attr_channel4_size);
-            device_remove_file(&hdev->dev, &dev_attr_channel5_size);
-            device_remove_file(&hdev->dev, &dev_attr_channel6_size);
-            device_remove_file(&hdev->dev, &dev_attr_channel1_led_brightness);
-            device_remove_file(&hdev->dev, &dev_attr_channel2_led_brightness);
-            device_remove_file(&hdev->dev, &dev_attr_channel3_led_brightness);
-            device_remove_file(&hdev->dev, &dev_attr_channel4_led_brightness);
-            device_remove_file(&hdev->dev, &dev_attr_channel5_led_brightness);
-            device_remove_file(&hdev->dev, &dev_attr_channel6_led_brightness);
-            break;
-        }
-    }
-
+    razer_accessory_remove_device_files(hdev);
+    /* Stop/drain raw and input callbacks while their private state still exists. */
     hid_hw_stop(hdev);
-
+    hid_set_drvdata(hdev, NULL);
     kfree(dev);
     hid_info(hdev, "Razer Device disconnected\n");
 }
@@ -3008,6 +2865,9 @@ static void razer_accessory_disconnect(struct hid_device *hdev)
 static int razer_raw_event(struct hid_device *hdev, struct hid_report *report, u8 *data, int size)
 {
     struct razer_accessory_device *device = hid_get_drvdata(hdev);
+
+    if (!device || !device->input || !data)
+        return 0;
 
     if(size == 16 && data[0] == 0x04) {
         input_report_key(device->input, KEY_PROG1, 0x01);

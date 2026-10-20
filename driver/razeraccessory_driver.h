@@ -38,6 +38,9 @@
 #define RAZER_ACCESSORY_WAIT_US 600
 #define RAZER_NEW_DEVICE_WAIT_US 31000
 
+/* Bounded per-interface ownership ledger, including future relay attributes. */
+#define RAZER_ACCESSORY_MAX_ATTRIBUTES 64
+
 struct razer_accessory_device {
     struct hid_device *hdev;
     struct usb_device *usb_dev; // TODO: remove usages, replace with hdev
@@ -51,6 +54,9 @@ struct razer_accessory_device {
     unsigned char saved_brightness;
 
     char serial[23];
+
+    const struct device_attribute *attributes[RAZER_ACCESSORY_MAX_ATTRIBUTES];
+    unsigned int num_attributes;
 };
 
 /*
