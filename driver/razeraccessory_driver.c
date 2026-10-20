@@ -63,9 +63,7 @@ static int __must_check razer_send_payload(struct razer_accessory_device *device
         }
 
         /* Check the packet number, class and command are the same */
-        if (response->remaining_packets != request->remaining_packets ||
-            response->command_class != request->command_class ||
-            response->command_id.id != request->command_id.id) {
+        if (!razer_report_matches(request, response)) {
             print_erroneous_report(device->hdev, response, "Response doesn't match request");
             err = -EINVAL;
             goto retry;

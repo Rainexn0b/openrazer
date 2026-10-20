@@ -156,6 +156,9 @@ void print_erroneous_report(struct hid_device *hdev, struct razer_report* report
 /* Bounds-check the payload and clamp stage count; return -EIO on truncation. */
 ssize_t razer_parse_dpi_stages(const struct razer_report *response, char *buf, unsigned char max_stages);
 
+/* Legacy direct-command correlation only; relay validation is a separate policy. */
+bool razer_report_matches(const struct razer_report *request, const struct razer_report *response);
+
 /* Borrowed from drivers/hid/usbhid/usbhid.h */
 #define	hid_to_usb_dev(hid_dev) \
 	to_usb_device(hid_dev->dev.parent->parent)

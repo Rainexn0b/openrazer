@@ -193,6 +193,13 @@ ssize_t razer_parse_dpi_stages(const struct razer_report *response, char *buf, u
     return 1 + stages_count * 4;
 }
 
+bool razer_report_matches(const struct razer_report *request, const struct razer_report *response)
+{
+    return response->remaining_packets == request->remaining_packets &&
+           response->command_class == request->command_class &&
+           response->command_id.id == request->command_id.id;
+}
+
 int razer_send_control_msg_old_device(struct hid_device *hdev, const void *data, uint value, uint index, uint size, ulong wait)
 {
     struct usb_device *usb_dev = hid_to_usb_dev(hdev);
