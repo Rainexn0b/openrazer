@@ -252,12 +252,6 @@ class KeyboardKeyManager(object):
         self._keywatcher = KeyWatcher(device_id, event_files, self, use_epoll=use_epoll)
         self._open_event_files = self._keywatcher.open_event_files
 
-        if len(event_files) > 0:
-            self._logger.debug("Starting KeyWatcher")
-            self._keywatcher.start()
-        else:
-            self._logger.warning("No event files for KeyWatcher")
-
         self._recording_macro = False
         self._macros = {}
 
@@ -275,6 +269,12 @@ class KeyboardKeyManager(object):
 
         self._should_grab_event_files = should_grab_event_files
         self._event_files_locked = False
+
+        if len(event_files) > 0:
+            self._logger.debug("Starting KeyWatcher")
+            self._keywatcher.start()
+        else:
+            self._logger.warning("No event files for KeyWatcher")
 
         if self._should_grab_event_files:
             self.grab_event_files(True)

@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 from pathlib import Path
+from datetime import datetime, timedelta
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from openrazer_daemon.misc.battery_notifier import BatteryManager
-from openrazer_daemon.misc.device_lifecycle import ConstructionResources
+from openrazer_daemon.misc.battery_notifier import BatteryManager, BatteryNotifier
+from openrazer_daemon.misc.device_lifecycle import ConstructionResources, DiscoveryCancelled
 from openrazer_daemon.misc.key_event_management import KeyboardKeyManager, KeyWatcher
-from openrazer_daemon.misc.ripple_effect import RippleManager
+from openrazer_daemon.misc.ripple_effect import RippleEffectThread, RippleManager
 
 
 class WorkerRollbackTest(unittest.TestCase):
@@ -73,3 +74,40 @@ class WorkerRollbackTest(unittest.TestCase):
             thread.return_value.is_alive.return_value = False
             self.assertTrue(parent._construction_resources.close(parent.logger))
             self.assertTrue(manager._is_closed)
+
+    def test_battery_worker_exits_cleanly_when_construction_is_cancelled(self):
+        parent = self.parent()
+        parent.getBattery.side_effect = DiscoveryCancelled()
+        thread = BatteryNotifier(parent, 0, 'fake')
+        thread.event.set()
+        thread.frequency = 1
+        thread._last_notify_time = datetime.now() - timedelta(seconds=10)
+        thread.run()
+        parent.getBattery.assert_called_once_with()
+
+    def test_ripple_worker_stops_before_refreshing_a_cancelled_route(self):
+        manager = SimpleNamespace(_parent=SimpleNamespace(MATRIX_DIMS=(1, 1)), key_list=[],
+                                  set_rgb_matrix=Mock(side_effect=DiscoveryCancelled()), refresh_keyboard=Mock())
+        thread = RippleEffectThread(manager, 0)
+        thread.enable((0, 255, 0), 0.01)
+        thread.run()
+        manager.set_rgb_matrix.assert_called_once()
+        manager.refresh_keyboard.assert_not_called()
+
+    def test_key_watcher_starts_only_after_callback_state_is_initialized(self):
+        parent = self.parent()
+
+        def inspect_state(watcher):
+            self.assertEqual(watcher._parent._macros, {})
+            self.assertFalse(watcher._parent._temp_key_store_active)
+            self.assertFalse(watcher._parent._should_grab_event_files)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'fake-input'
+            path.touch()
+            try:
+                with patch.object(KeyWatcher, 'start', autospec=True, side_effect=inspect_state) as start:
+                    KeyboardKeyManager(0, [str(path)], parent, testing=True)
+                start.assert_called_once()
+            finally:
+                self.assertTrue(parent._construction_resources.close(parent.logger))

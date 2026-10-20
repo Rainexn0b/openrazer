@@ -8,7 +8,7 @@ import logging
 import math
 import threading
 import time
-from openrazer_daemon.misc.device_lifecycle import own_cleanup
+from openrazer_daemon.misc.device_lifecycle import DiscoveryCancelled, own_cleanup
 
 # pylint: disable=import-error
 from openrazer_daemon.keyboard import KeyboardColour
@@ -164,8 +164,11 @@ class RippleEffectThread(threading.Thread):
                 # Set the colors on the device
                 payload = self._keyboard_grid.get_total_binary()
 
-                self._parent.set_rgb_matrix(payload)
-                self._parent.refresh_keyboard()
+                try:
+                    self._parent.set_rgb_matrix(payload)
+                    self._parent.refresh_keyboard()
+                except DiscoveryCancelled:
+                    break
 
             # Sleep until the next ripple refresh
             time.sleep(self._refresh_rate)

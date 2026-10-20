@@ -8,7 +8,7 @@ import threading
 import datetime
 import time
 import subprocess
-from openrazer_daemon.misc.device_lifecycle import own_cleanup
+from openrazer_daemon.misc.device_lifecycle import DiscoveryCancelled, own_cleanup
 
 
 class BatteryNotifier(threading.Thread):
@@ -105,7 +105,10 @@ class BatteryNotifier(threading.Thread):
 
         while not self._shutdown:
             if self.event.is_set() and self.frequency > 0:
-                self.notify_battery()
+                try:
+                    self.notify_battery()
+                except DiscoveryCancelled:
+                    break
 
             time.sleep(0.1)
 
