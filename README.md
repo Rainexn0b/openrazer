@@ -2,6 +2,17 @@
 
 A collection of Linux drivers for Razer devices - providing kernel drivers, DBus services and Python bindings to interact with the DBus interface.
 
+## Naga V3 Pro fork baseline
+
+This fork's active Naga Control baseline is on `naga-v3-pro-compat`, with source
+tag `naga-v3-pro-compat-v1`. The earlier custom baseline is retained on
+`naga-v3-pro-legacy`. See [branch and tag tracking](docs/naga-v3-pro-branches.md)
+for the former names and exact commits. These are fork-specific references, not
+upstream OpenRazer releases.
+
+Planned local improvements are tracked in the
+[dock and 8 kHz implementation plan](docs/naga-v3-pro-dock-8k-implementation-plan.md).
+
 ## Something not working?
 
 Sometimes there are problems with the driver installation due to missing kernel modules or secure boot. Please refer to the [Troubleshooting wiki page](https://github.com/openrazer/openrazer/wiki/Troubleshooting) for guidance.

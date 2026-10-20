@@ -1,0 +1,85 @@
+# Local Dock Integration Contracts
+
+Status: local design selected for implementation on 2026-10-20; not a published
+API or a claim that dock hardware/remapping is supported. Changes to this design
+must be reflected in the tracker and contract tests before callers are added.
+
+## Supported Combinations
+
+| Route | Physical USB PID | Logical mouse PID | Plate scope |
+| --- | --- | --- | --- |
+| Wired | `00E7` | `00E7` | Preserve existing 12-button support; do not enable uncaptured wired 6/2-button mappings |
+| Original receiver | `00E8` | `00E8` | Preserve existing 12/6/2-button support |
+| Mouse Dock Pro | `00A4` | Paired slot-1 `00E8` | Target 12/6/2 buttons; each remains disabled until captured and accepted |
+
+Vendor is `1532`. A dock's stored PID alone does not establish a live identity.
+Validate availability and serial, then confirm that the slot did not change.
+Other mice, unknown identities, other relay slots, and ambiguous routes are not
+supported by this project. An unavailable route is not permission to choose a
+different physical mouse or reuse an old operation.
+
+## Additive D-Bus And Client Contract
+
+Keep existing endpoint names/signatures and physical `getVidPid` results.
+Do not report the child as USB `00E8` when its actual USB parent is `00A4`.
+
+The candidate will add an introspectable `razer.device.misc.getTransportInfo`
+method returning `a{sv}`. Version 1 fields are:
+
+| Key | D-Bus value | Meaning |
+| --- | --- | --- |
+| `schema_version` | `u` | `1`; reject unsupported versions |
+| `transport` | `s` | Naga route: `wired`, `hyperspeed`, or `mouse_dock_pro` |
+| `physical_vid`, `physical_pid` | `q` | Actual USB ancestor identifiers |
+| `device_vid`, `device_pid` | `q` | Validated logical mouse model identifiers |
+| `serial` | `s` | Real mouse serial, also used by its D-Bus object |
+| `parent_serial` | `s` | Dock serial for a dock child; empty for direct Naga routes |
+| `slot` | `y` | `1` for the characterized dock relay, `0` for direct routes |
+| `generation` | `t` | Daemon-lifetime route/identity generation, not a persistent identifier |
+| `device_mode_control` | `b` | Whether mouse firmware/driver mode control is meaningful for this route |
+| `remapping_supported` | `b` | Declared support for this input route; initially false for dock |
+
+Client parsing must produce native Python types and reject missing, mistyped,
+inconsistent, or unknown-version data. A daemon restart invalidates generations
+and all old clients. Never use a generation as authorization across bus owners.
+Expose metadata via a client property/capability rather than display-name tests.
+
+Use existing `getSupportedPollRates`/`supported_poll_rates` for supported choices.
+Direct Naga routes retain `[125, 500, 1000]`; the characterized dock profile can
+offer `[125, 500, 1000, 2000, 4000, 8000]` only after its software and hardware
+gates. Values do not establish effective input frequency without measurement.
+
+An older daemon without transport metadata remains usable for existing direct
+Naga routes through the established VID/PID/capability checks. It cannot enable
+dock discovery/remapping through guessed model names. Unknown routes fail closed.
+
+## Ownership And Mode Semantics
+
+- The physical dock owns its HID interfaces, link notifications, pairing state,
+  and accessory controls. Its logical mouse child owns only the validated relay route.
+- The daemon lifecycle owns registration, cancellation, child removal, and
+  serial handover. New async work carries parent/slot/serial/generation tokens.
+- Start with settings-only dock operation. Metadata/capabilities do not authorize
+  evdev grabs, replace capture-backed signatures, or weaken proxy-before-grab checks.
+- The dock child must not inherit the original receiver's driver-mode monitor.
+  Its existing mode endpoints must report unsupported rather than silently
+  succeeding or returning the physical dock's mode as the mouse's mode.
+- Naga Control keeps its direct-route mode verification. Dock readiness will be
+  an explicit transport policy tied to verified input signatures/ownership,
+  not a fabricated `3:0` result or a global bypass of the mode safety gate.
+- Treat transient link/serial I/O failures as unknown. An explicit, stable link
+  down or replacement retires the child and fences old work. Cancellation and
+  teardown must complete without querying a known-disconnected mouse.
+- Cache/persist observed state only after successful writes/validation. Preserve
+  pending application intent separately; an unsolicited DPI report must not
+  silently override a pending profile request.
+
+## Adoption And Scope Boundaries
+
+These contracts select the design needed to start local work; they do not
+implement Phase 2/4/5. Type and lifecycle tests must accompany the future API.
+No additional mouse profiles, pairing GUI, automatic scans, remote pins, package
+versions, or existing tags are changed by this decision.
+
+See the [implementation tracker](naga-v3-pro-dock-8k-implementation-plan.md)
+and [validation record](naga-v3-pro-dock-8k-validation.md).

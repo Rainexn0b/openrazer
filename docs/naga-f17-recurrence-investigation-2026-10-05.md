@@ -1,8 +1,10 @@
 # Naga F17 recurrence investigation, 2026-10-05
 
 Current canonical checkout: `/home/cyril/Projects/openrazer`, branch
-`test-pr-2904-edualb`. The former linked worktree was retired after all code and
-documents were consolidated here. Earlier source paths below are historical.
+`naga-v3-pro-compat` (formerly `test-pr-2904-edualb`). The former linked worktree
+was retired after all code and documents were consolidated here. Earlier source
+paths and branch names below are historical. See
+[branch and tag tracking](naga-v3-pro-branches.md) for the v1 source baseline.
 
 ## Summary
 

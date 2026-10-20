@@ -1,9 +1,11 @@
 # PR 2904 derivative fix branch debrief, 2026-09-19
 
 Current canonical checkout: `/home/cyril/Projects/openrazer`, branch
-`test-pr-2904-edualb`. The linked worktree and redundant local branches were
-retired after preserving their work. Paths and commit identities below describe
-historical test states; use the current canonical checkout for further work.
+`naga-v3-pro-compat` (formerly `test-pr-2904-edualb`). The linked worktree and
+redundant local branches were retired after preserving their work. Paths and
+commit identities below describe historical test states; use the current
+canonical checkout for further work. See
+[branch and tag tracking](naga-v3-pro-branches.md) for the v1 source baseline.
 
 ## Purpose
 
@@ -21,8 +23,8 @@ cherry-picked separately.
 - Contributor branch: `add-naga-v3-pro-support`
 - Exact contributor commit used as the base:
   `7a6d39784cfc22c07205a8e43f5f64cf03399710`
-- Fix branch: <https://github.com/Rainexn0b/openrazer/tree/test-pr-2904-edualb>
-- Local canonical worktree: `/home/cyril/Projects/openrazer-pr2904-as-is`
+- Fix branch: <https://github.com/Rainexn0b/openrazer/tree/naga-v3-pro-compat>
+- Historical test worktree: `/home/cyril/Projects/openrazer-pr2904-as-is`
 
 ## Branch lineage
 
