@@ -1,10 +1,11 @@
 # Accessory Probe And Teardown Harness Design
 
-Created as a Phase 2 design on 2026-10-20. Updated 2026-10-21: the existing
+Created as a Phase 2 design on 2026-10-20. Updated 2026-10-22: the existing
 accessory probe/sysfs/HID lifetime subset is implemented and validated at
-`0c9f4a73`. Shared-state, relay, notification-work, and link identity rows below
-remain design requirements for later Phase 3 work. No kernel modules were loaded
-and no physical acceptance is implied.
+`0c9f4a73`; the standalone protocol core and its sanitized harness are validated at
+`a71c4a61`. Shared-state, active relay ownership, notification-work, and link
+identity rows below remain requirements for later Phase 3 work. No kernel modules
+were loaded and no physical acceptance is implied.
 
 ## Source-Derived Harness
 
@@ -74,12 +75,24 @@ The Phase 2 matcher tests intentionally preserve **legacy** packet/class/command
 correlation and busy-as-success behavior in the direct mouse/accessory loops.
 That is not permission to reuse the same policy for dock relay commands.
 
-Phase 3 tests must add actual payload-length/storage bounds, relay slot and
-identity validation, request/response matching for the characterized protocol,
-busy versus successful results, timeout/unsupported errors, and RF timing. A
-plain-command polling fallback is legal only on explicit unsupported, never on
-malformed data, transient I/O, or busy. Exercise legacy accessory controls in the
-same fake run to detect regressions to dock lighting and default input forwarding.
+`daemon/tests/test_dock_protocol.py` now compiles the complete dormant core plus
+real common USB/CRC/correlation functions and polling/serial builders. Fake USB
+scripts and pthread barriers cover framing, request validation, payload/storage
+bounds, inventory decoding, serial grammar, link/DPI decoding, poll-value
+validation, RF timing, ACK/readback serialization, and error propagation.
+
+A plain-command polling fallback requires a fully validated device-unsupported
+reply, never just an `EOPNOTSUPP` USB errno, malformed data, transient I/O, or busy.
+Unknown poll encodings fail instead of becoming 500 Hz, and a successful ACK
+without the requested same-family readback does not count as applied success.
+Each compiler passes 140,157 cases; ten repeated GCC/Clang runs pass as well.
+
+This core has no live callers. Slot inventory and serial syntax are not live model
+authorization, and a decoded DPI event does not prove the mouse model or link.
+Identity/generation validation, shared ownership, publication, callback-work
+draining and actual firmware framing remain pending. Continue to exercise the
+existing accessory lifetime harness and direct-device suite when these helpers
+are connected, preserving dock lighting and default input forwarding.
 
 ## Known Baseline Defects And Landing Policy
 

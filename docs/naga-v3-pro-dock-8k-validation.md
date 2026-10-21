@@ -545,9 +545,137 @@ contains the source manifest and full log hashes; no previous evidence is overwr
 | `phase3-safety-stress.json` | `79f89030cf3b2d10430b8c74cdc958a52a0d5e4f9e6f97571f31229012344a71` |
 | `phase3-safety-preserved-behavior.json` | `4aed70933775d1afc2ec31d3edee6ff23a369d806cd9a27c5d9ec8695c7a5d6d` |
 
+## Phase 3 Dormant Dock Protocol Core
+
+Date: 2026-10-22. Status: internal helpers validated locally; **not enabled dock
+support**, and Phase 3 remains incomplete. Tested/built source:
+`a71c4a613c479678d600cf16fb447dd3fc1714f7`.
+
+### Isolation And Protocol Policy
+
+`driver/razeraccessory_dock.c` and its header form a separate internal protocol
+core. The accessory module links this object, but no existing probe, sysfs
+attribute, raw callback, daemon, or client calls it. All existing driver source
+bodies remain byte-for-byte unchanged from entry `86277bf2`; only the accessory
+object link list and new core/test files changed. No interface binding, physical
+lighting behavior, input forwarding, optional capability, or direct route changed.
+
+Wire constants/builders follow the attributed immutable reference
+`8b1b4099c5c2e5b1264001daa56f50c90c1bb154`: mouse transaction `0x1f`, dock-status
+transaction `0x3f`, interface/index 0 and a 31 ms wait. Framing/error policy is a
+local strict adaptation, **not** a change to the legacy accessory matcher or
+busy-as-success policy. A transfer requires the Dock Pro VID/PID and existing
+control-interface shape; callers must own the HID lifetime.
+
+The core rejects nonzero request status/protocol/reserved/remaining-packet fields,
+malformed response lengths, transaction/packet/class/command/protocol mismatches,
+nonzero reserved bytes, and bad CRC. It distinguishes busy (`EBUSY`), firmware
+timeout (`ETIMEDOUT`), unsupported (`EOPNOTSUPP`), other device failure (`EIO`), and
+transport errors. It performs one exchange without hidden RF retries. Successful
+payload bounds are checked before decoding; error replies need not contain the
+success payload, but must still pass framing/checksum validation.
+
+Slot decoding bounds both count and every record; availability must be boolean.
+Stored/offline and empty identities remain inventory rather than becoming live
+Naga registrations. Serial parsing is bounded to 22 uppercase alphanumeric bytes,
+requires nonempty content and output capacity, and cannot emit an unterminated
+string. These are syntax/inventory helpers, not serial/model authorization.
+Link/DPI notification parsing bounds report sizes and discriminators and preserves
+the output on unrelated/malformed reports. It does not consume input or update
+any cache. A 50,000-DPI event is decoded, not treated as proof of a Naga identity.
+
+Internal polling choices are exactly `[125, 500, 1000, 2000, 4000, 8000]`. The core
+rejects all other requests and unknown response encodings instead of allowing the
+legacy builders' 500-Hz default. Hyperpolling writes select the reference's live
+slot `1`, not slot `0`. Readback must use the same command family and equal the
+requested value. A write ACK alone is insufficient; failed readback leaves the
+physical outcome unconfirmed and does not trigger an automatic rewrite.
+
+One command-mutex critical section covers a complete polling operation, including
+fallback/write/readback. A plain-family fallback requires an explicitly validated
+device-unsupported reply; a USB transfer returning the *same* `EOPNOTSUPP` errno
+does not authorize fallback. High rates have no plain-family write fallback.
+Passing a device/command mutex does not supply lifecycle identity fencing: the
+future owner must hold a stable live slot-1 Naga generation across the operation.
+No requested/observed settings are cached or persisted by this core.
+
+### Harness, Red Evidence, And Acceptance Limits
+
+`daemon/tests/test_dock_protocol.py` compiles the **whole real core**, real report
+types/constants and common USB, CRC, correlation, report construction, serial and
+polling builders. Only kernel USB/sleep/mutex/device primitives are faked. Scripts
+assert exact transactions, commands, indices, RF wait, live-slot arguments, and
+wire checksums; they prohibit unexpected I/O rather than silently satisfying it.
+
+Each compiler passes **140,157 cases**:
+
+| Harness section | Cases per compiler | Coverage |
+| --- | ---: | --- |
+| Framing / exchange | 1,259 | Status bytes, bit corruption including reserved, lengths, correlation, request/route checks, send/receive errors, output handling |
+| Bounded decoding | 72,797 | Slot count/length combinations, serial length/capacity/byte grammar, exact-size notification buffers under ASan, link states, poll byte/length combinations |
+| Polling | 65,554 | Six choices/readbacks, explicit unsupported fallbacks, all other 16-bit requests rejected without USB |
+| Error policy | 546 | Device/USB errors, malformed unsupported replies, no forbidden fallback, unconfirmed/mismatched readback |
+| Serialization barrier | 1 | Blocked write ACK with a contending reader; one writer/readback critical section before the reader |
+
+GCC and Clang use `-Wall -Wextra -Werror`, ASan/UBSan, and pthreads. Ten repeats of
+both variants pass: 100 harness section executions and 2,803,140 case invocations.
+The large case count includes exhaustive deterministic input sweeps; it is not a
+claim of that many different concurrency schedules or of physical USB coverage.
+
+Retained red evidence is against the **new local draft**, not defects claimed in
+the compat baseline: `phase3-relay-red-protocol.log` reproduces the split command
+lock and USB-errno-authorized fallback, and `phase3-relay-red-reserved-framing.log`
+reproduces acceptance of a corrupted reserved byte. Both compiler variants failed
+before the corresponding local fixes. Earlier harness bring-up logs retain a
+test-only static-assert macro mismatch and off-by-one serial fixture; those are
+not product-defect evidence. Final source/fixture manifests and green logs are
+retained separately and earlier artifacts were not overwritten.
+
+No shared references, identity generations, notification worker, sysfs controls,
+probe attachment or teardown integration exist yet. Their ownership tests remain
+pending. Fake USB models the kernel helper's error contract; no actual firmware
+has accepted the strict framing, transactions, polling choices or readbacks yet.
+This checkpoint does not enable docked Naga functionality, establish effective
+input frequency, validate plate mapping, or permit installation/promotion.
+
+### Full Software Checks And Durable Evidence
+
+| Check | Result |
+| --- | --- |
+| Entry source run | 180 passed before protocol work |
+| Final isolated source run | **182 passed, zero skips**, no tracebacks or ignored destructor exceptions |
+| Original compat focused suite | **55 passed**, independently re-run |
+| Existing accessory lifetime harness | Both compilers still pass 1,751 cases each |
+| Both kernel/header configurations | All four modules build with `KCFLAGS='-Wall -Werror'`; current kernel with Clang/`LLVM=1`, LTS with GCC |
+| Project quality checks | C/Python formatting, strict client/create-fake-device typing, pylint, byte compilation and whitespace pass |
+| Generated artifacts / metadata | All 276 fixtures and AppStream unchanged; README/udev PID checks pass |
+| Source-preservation audit | All existing driver bodies, production daemon/client, installed metadata and packaging trees match phase entry; compat branch/tracking ref and v1 tag remain `26b0eeb5` |
+
+Built driver tree: `e2f4c07f00dc62402edcdbf4257b9d0941f7c014`. Kernels:
+`7.2.10-1-cachyos` and `6.18.55-2-cachyos-lts`. The only current-kernel notice is
+the existing Clang 23.1.1 (kernel) versus 23.1.3 (available) version difference;
+the LTS build has no warnings. Complete build logs and all module hashes are
+retained. No package was installed, module loaded, daemon restarted, hardware
+operation performed, or implementation commit pushed.
+
+New artifacts are under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-22/`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase3-relay-entry.json` | `d121ca736eb4902cdedad2e829f7b44f991d71b2d9da3eeb1cab6786f3c3e24e` |
+| `phase3-relay-red-protocol.log` | `6178a1262d55e8f4e2706090c585c60f03dfb3fa7d6c54dba1824e2a58514685` |
+| `phase3-relay-red-reserved-framing.log` | `859bf7c0a0b08aa0a2052c1cbafa6b5a93d0836cd398ec23fc034762ff541032` |
+| `phase3-relay-tests.json` | `21c76b3cddbf695bfe3e4f754070fa6b029270649c2d8f9cedcb9a9efe245964` |
+| `phase3-relay-kernel-builds.json` | `4ade0004e65e1213fcf06dc2d00654dac59e0f0f109be45429cc01ecfb6275b1` |
+| `phase3-relay-quality.json` | `581a1a88cf70384ad801988537cbdf91d8e01f6da4d9f550bb51a08a2e543d50` |
+| `phase3-relay-generation.json` | `803676d487e66794371233a4c4b9ea042bfc25b6f1060a9307b840de1ba72c73` |
+| `phase3-relay-stress.json` | `a8b52bdd7a759f6c5c7d884050f29f2a6029273d49bfbdc6d2585b63ef2a3a84` |
+| `phase3-relay-preserved-behavior.json` | `7e63c2c9bb180a5e05d6bbef7f698aa1823118b6a1928830adbeb96ce298af3a` |
+
 ## Outstanding Gates
 
-Remaining Phase 3 dock relay/shared-state/notification ownership, public dock
+Remaining Phase 3 dock relay/shared-state/notification ownership and publication, public dock
 transport/identity APIs, dock driver support,
 control-panel changes, candidate packages, and every physical acceptance scenario
 are pending. Current kernel compilation is not validation of the still-unwritten
