@@ -3,11 +3,10 @@
 Created as a Phase 2 design on 2026-10-20. Updated 2026-10-22: the existing
 accessory probe/sysfs/HID lifetime subset is implemented and validated at
 `0c9f4a73`; the standalone protocol core and its sanitized harness are validated at
-`a71c4a61`. The dormant shared-state core is validated through `460d54db`, including
-reference ownership, host identity generations, and notification-work draining.
-Actual probe/interface attachment, userspace publication and live relay identity
-fencing remain requirements for later Phase 3 work. No kernel modules were loaded
-and no physical acceptance is implied.
+`a71c4a61`. Shared state was validated through `460d54db`; probe/raw/teardown
+attachment and passive cached sysfs notifications are validated at `9d251dd7`.
+Live query/settings identity fencing remains pending. No kernel modules were
+loaded and no physical acceptance is implied.
 
 ## Source-Derived Harness
 
@@ -68,8 +67,10 @@ cleanup compensates for driver-owned sysfs or work leaks.
 The implemented harness sweeps all 28 accessory PIDs with protocols `0`, keyboard,
 and mouse, plus an unknown PID for default handling. Its tracked cleanup covers
 the Firefly V2 Pro probe/remove protocol discrepancy without changing the original
-probe control-interface or binding policy. Some protocol combinations deliberately
-invoke probe directly for failure injection; they do not add real HID bindings.
+Firefly probe control-interface or binding policy. Some protocol combinations
+deliberately invoke probe directly for failure injection. Separately, the new
+Dock Pro notification binding is intentional and narrowly role/endpoint checked;
+uncharacterized siblings remain excluded.
 
 ## Protocol And Relay Tests
 
@@ -89,13 +90,12 @@ Unknown poll encodings fail instead of becoming 500 Hz, and a successful ACK
 without the requested same-family readback does not count as applied success.
 Each compiler passes 140,157 cases; ten repeated GCC/Clang runs pass as well.
 
-This core has no live callers. Slot inventory and serial syntax are not live model
+The command-exchange helpers still have no live callers. Slot inventory and serial syntax are not live model
 authorization, and a decoded DPI event does not prove the mouse model or link.
-The dormant state core now uses these decoders but has no probe/sysfs callers
-itself. Publication, live query/settings identity fencing, and actual firmware
-framing remain pending. Continue to exercise the
-existing accessory lifetime harness and direct-device suite when these helpers
-are connected, preserving dock lighting and default input forwarding.
+The attached state core uses the notification decoder. Live query/settings
+identity fencing and actual firmware framing remain pending. Continue to exercise
+the integrated accessory lifetime harness and direct-device suite when command
+helpers are connected, preserving dock lighting and default input forwarding.
 
 ## Internal Shared-State Harness
 
@@ -116,12 +116,35 @@ uninitialized trailing bytes. Failed current confirmation retires the cache;
 stale malformed confirmation cannot clear a replacement. Work only delivers
 coalesced observations in process context; it performs no RF or automatic queries.
 
-These tests accept the internal ownership contract, not real workqueue/HID/USB
-scheduling or the matrix's future probe attachment and actual notification files.
+These standalone tests accept the internal ownership contract, not real
+workqueue/HID/USB scheduling. Probe attachment and notification files are covered
+by the integrated harness below, not by these standalone tests alone.
 The consumer must own a state reference through every call, quiesce producers
 before releasing it, and unbind before removing its attributes/HID resources.
-Control subscription is intentionally exclusive. No secondary-interface binding
-or userspace capability has been enabled by this checkpoint.
+Control subscription is intentionally exclusive; notification-source ownership
+is now separately exclusive as well.
+
+## Integrated Probe/Notification Harness
+
+The real probe, publication macro, cleanup, raw, cached readers, notification
+callback and resume handler now compile together with the **whole real state
+core** and bounded decoders. Kernel ref/work/device primitives are shared with
+the standalone state harness; the state implementation is not stubbed out.
+
+Each compiler passes 1,812 accessory scenarios. This includes all old PID and
+attribute-prefix cases, new shared-state/bind/open failures, both source/control
+probe and detach orders, physical-parent isolation, resume invalidation and
+descriptor-role checks. A descriptor scenario sweeps 12,288 combinations plus
+endpoint-count/missing-endpoint cases; these are not counted as 12,288 separate
+concurrency scenarios. No attributes or owned open are acquired on passthrough.
+
+Explicit barriers block a sysfs notification, running work before its callback,
+and a source raw report before its state-lock acquisition. Removal must close
+gates before draining each one, retain private/shared memory and HID pins for
+the required lifetime, and leave other owners usable. Named in-memory source
+mutations (omitted source unbind, bypassed source gate) fail both compiler
+variants; those are harness-sensitivity evidence, not baseline defects or edits
+to accepted source. Ten repeated runs of all three sanitized harnesses pass.
 
 ## Known Baseline Defects And Landing Policy
 

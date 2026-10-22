@@ -78,6 +78,33 @@ dock discovery/remapping through guessed model names. Unknown routes fail closed
   pending application intent separately; an unsolicited DPI report must not
   silently override a pending profile request.
 
+## Passive Kernel Observations
+
+Local source checkpoint `9d251dd7` attaches shared state to the existing Dock Pro
+control interface and the narrowly matched notification interface 1 (one
+interrupt-IN endpoint `0x82`). Unexpected siblings and keyboard passthrough
+interface 2 remain unclaimed by the accessory driver. Notification input is
+forwarded through normal HID handling; this does not accept any plate mapping.
+
+Two new control-interface sysfs files are read-only (`0440`) and perform **no USB
+or RF commands**:
+
+- `mouse_connected`: `1\n`/`0\n` for an observed up/down link; `EAGAIN` while
+  inactive/unknown. Link-up alone establishes neither slot-1 identity nor a
+  supported Naga route.
+- `mouse_reported_dpi`: `x:y\n` only for a confirmed identity's valid cached DPI;
+  otherwise `ENODATA`. The current probe does not query/confirm identity, so
+  ordinary bring-up leaves this unavailable until a later validated-query adapter.
+
+Notifications run in work context. Source loss, resume/reset-resume, and control
+detach invalidate observations without querying a disconnected mouse. An
+unbound notification source cannot revive the cache through a retiring raw
+callback. These files do not create D-Bus methods, advertise supported polling
+rates, authorize remapping/settings, or replace live serial/generation checks.
+The generated fake files use empty unknown placeholders; ordinary files cannot
+model the kernel's `EAGAIN`/`ENODATA` read errors and must not be mistaken for a
+confirmed disconnection.
+
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not

@@ -8,16 +8,19 @@ operations and remote promotion remain separately gated. See the
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
 Checkpoint: 184 isolated source tests pass with zero skips; the original 55 compat
-tests pass independently. The accessory lifetime harness retains 1,751 cases per
-compiler. The new dormant dock protocol core passes 140,157 cases with each of GCC
-and Clang under ASan/UBSan, including ten repeat runs of both compiler variants.
-The new dormant shared-state core passes 31 ownership/identity scenario cases per
-compiler, also repeated ten times with explicit callback/work barriers.
+tests pass independently. The integrated accessory lifetime/notification harness
+passes 1,812 cases per compiler, including descriptor and callback-drain checks.
+The dock protocol core passes 140,157 cases per compiler and the standalone state
+harness passes 31 scenarios. All three GCC/Clang ASan/UBSan harnesses pass ten
+repeated runs. Shared state is now attached to probe/raw/teardown; relay settings
+and live identity queries remain unpublished.
 The current C source builds all four modules against both available kernel/header configurations;
 276 physical profile API/settings inventories match the Phase 2 entry checkpoint,
-and generated fixtures/AppStream remain byte-for-byte reproducible. These
-are source/software results only: dock support, candidate packages, and physical
-acceptance have not been implemented or approved. Detailed results and the
+and generated fixtures/AppStream remain byte-for-byte reproducible. Only the Dock
+Pro fixture intentionally gains two passive read-only files; other fixtures and
+Python capabilities remain unchanged. These are source/software results only:
+docked-Naga settings, candidate packages, and physical acceptance are still
+pending. Detailed results and the
 compiler-version notice are retained in the validation record.
 
 ## 1. Authority, Scope, And Promotion Policy
@@ -184,20 +187,26 @@ their own regressions; they are not presented as behavior-preserving refactors.
     real transport before claiming dock relay support.
 - [ ] Implement reference-counted interface-shared link/DPI/paired-identity state,
   bounded report decoding, and userspace notifications outside interrupt context.
-  - [x] Standalone bounded link/DPI notification decoder; no cache updates or
-    raw-event consumption/notifications are enabled yet.
+  - [x] Bounded link/DPI decoder; notification reports are forwarded to HID,
+    not consumed as translated input.
   - [x] Internal USB-parent-pinned reference registry, control subscription,
     host instance/generation tokens, slot/serial/slot confirmation, cache
     invalidation and worker draining, validated at `460d54db`.
-  - [ ] Attach those owners to actual HID interfaces/probe/raw callbacks, establish
-    serial stability across real queries, and publish userspace notifications.
+  - [x] Probe/raw/teardown attachment, exclusive interrupt source, balanced
+    keepalive open, and passive cached sysfs notifications at `9d251dd7`.
+    Only the characterized interface-1/endpoint-`0x82` shape is newly matched;
+    keyboard passthrough stays with generic HID. Resume invalidates the cache.
+  - [ ] Establish serial stability across real queries and fence relay settings.
 - [ ] Publish initialized state before sysfs; return actual probe errors and
   unwind attributes, HID ownership, queued work, and references on every failure.
   Do not copy the reference probe's free-and-return-zero failure path.
   - [x] Existing accessory probe/sysfs/HID lifetime foundation, including exact
     owned-prefix rollback, real errors, initialized callback data, and callback
     drain tests. See source checkpoint `0c9f4a73` and its validation record.
-  - [ ] Extend that ownership to the forthcoming relay/shared state and queued work.
+  - [x] Extend probe unwind to shared references, subscriber/source pins,
+    notification work, and owned HID open/close; test failed acquisition,
+    publication, bind, parse/start/open, and callback draining.
+  - [ ] Extend the same guarantees to forthcoming live-query/settings operations.
 - [ ] Separate physical dock controls from mouse relay controls. Preserve dock
   lighting and default input forwarding; verify interface ownership/capabilities.
 - [ ] Implement the Naga V3 scroll protocol v2, Smart Reel payload, 50,000-DPI handling,
@@ -214,12 +223,13 @@ their own regressions; they are not presented as behavior-preserving refactors.
 **Exit:** sanitized C harnesses and strict builds pass for all four modules on
 both intended GCC/Clang kernel configurations; no modules have been loaded yet.
 
-Current checkpoint validates the existing accessory safety foundation and dormant
-protocol/polling/state helpers only. Probe/raw-event integration, real query and
-settings identity fencing, userspace notifications, and published relay/8 kHz
-controls are still pending. Phase 3 is not complete and docked-Naga support is not
-enabled. Host cache-token checks are not leases across USB or firmware-atomic
-identity guarantees.
+Current checkpoint validates the accessory lifetime foundation, protocol/state
+helpers, and passive notification attachment. It intentionally changes Dock Pro
+notification-interface binding and adds two cached read-only sysfs files; this is
+not a behavior-preserving refactor. Real queries/settings identity fencing and
+published relay/8 kHz controls remain pending. Phase 3 is not complete and docked
+Naga settings/remapping are not enabled. Host cache-token checks are not leases
+across USB or firmware-atomic identity guarantees.
 
 ### Phase 4: Dock Daemon And Python Client
 

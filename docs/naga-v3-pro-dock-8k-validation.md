@@ -809,9 +809,152 @@ Artifacts remain under
 | `phase3-state-final-stress.json` | `960afc9629f052dc08765fb3957342bc7f2ca99e249569c90b7dd61b96d42d36` |
 | `phase3-state-final-preserved-behavior.json` | `cd218336ca5bcb083364c4137bd40109b3a0765e95bbadabfa95eb89a72f27ec` |
 
+## Phase 3 Passive Notification Attachment
+
+Date: 2026-10-22. Status: probe/raw/teardown attachment and passive observation
+files validated locally; **Phase 3 remains incomplete**. Tested/built source:
+`9d251dd76e968fa78de0d5bf846abe646075381c`.
+
+### Intentional Additions And Ownership
+
+Dock Pro control remains interface 0 with the existing control-protocol rules.
+The accessory matcher now also accepts **only** interface 1 with exactly one
+interrupt-IN endpoint `0x82`, following the immutable reference's notification
+route. It does not copy the reference's blanket sibling claim: unexpected
+interfaces and keyboard passthrough interface 2 remain with generic HID. This
+binding change is intentional functionality, not a behavior-preserving refactor.
+The descriptor shape still needs physical acceptance; other shapes fail closed.
+
+Both owned roles acquire the USB-parent-shared state before publication/start.
+Only control publishes accessory files. Only the notification role acquires a
+keepalive `hid_hw_open`, after successful start and exclusive source binding.
+An open failure fails probe with the original error; it is not silent stale
+notification support. Successfully owned opens close once, before HID stop.
+Failed parse/start are not stopped as though they had succeeded.
+
+Shared state now has a separate exclusive, pinned notification source. Source
+ownership and cache updates are checked atomically under its spinlock. Clearing
+the source gate before close/stop prevents an already-decoded retiring raw event
+from reviving the cache using a fresh control generation. Notification-source
+loss invalidates observations to unknown, without a mouse query. Control removal
+closes its subscriber gate and drains work **before** removing notification files.
+The interface retains its state reference/private pointer until sysfs and raw
+callbacks drain. Failed acquisition, publication or binding unwinds only owned
+resources, never an existing sibling's subscription/source or inherited file.
+
+Raw link/DPI notifications are processed without requiring a configured input
+target, return `0` for normal HID forwarding, and do not enable input translation.
+The existing PROG1 marker behavior and other accessory bindings/controls remain.
+Resume/reset-resume invalidates cached state without RF, including non-control
+resume callbacks. Non-dock resume is a no-op.
+
+### New Passive Sysfs Contract
+
+Two additive read-only (`0440`) files are published on the control interface:
+
+| File | Read result | Meaning |
+| --- | --- | --- |
+| `mouse_connected` | `1\n` or `0\n`; `EAGAIN` while inactive/unknown | Cached RF link observation only, not live recognized slot/serial authorization |
+| `mouse_reported_dpi` | `x:y\n`; `ENODATA` without confirmed identity and valid DPI | Passive observation belonging to the current host generation |
+
+Their readers issue **no USB/RF commands**. Notifications are delivered from the
+state worker, never directly from raw interrupt handling. The driver does not
+yet perform live identity confirmation, so ordinary bring-up cannot populate a
+trusted DPI cache. Positive DPI reader tests inject already-validated fake
+slot/serial observations through the real confirmation core, not hardware.
+Link-up alone does not authorize mouse registration, remapping, or settings.
+
+The generator and Dock Pro fake fixture gain only these two read-only empty
+unknown placeholders. Ordinary files cannot emulate `EAGAIN`/`ENODATA`; the empty
+values are not confirmed-down data. All other 275 fixtures and AppStream remain
+unchanged. Generated output reproduces all 276 candidate fixtures exactly.
+All 276 Python method/settings inventories still match entry: no new public
+D-Bus/client capability or profile was advertised by adding these files.
+
+### Integrated Failure/Concurrency Harness
+
+`daemon/tests/test_accessory_probe.py` now compiles the real probe, initialization,
+creation macro, cleanup, disconnect, raw/input, cached/type readers, notification
+callback and resume handler together with the **entire real state implementation**
+and bounded decoders. It shares kernel-primitives fakes with the standalone state
+test, not a fake replacement for state ownership.
+
+GCC and Clang each pass **1,812 scenarios**, retaining the original 28 supported
+PIDs plus unknown and the automatic attribute-failure sweep. There are now 52
+referenced attributes; the maximum owned per interface remains 32. A role scenario
+checks 12,288 interface/protocol/endpoint-address/transfer-type combinations plus
+endpoint count and missing-endpoint cases. These descriptor combinations are
+assertions within a scenario, not thousands of distinct concurrency schedules.
+
+Additional cases cover both source/control probe and detach orders, multiple
+physical parents, private/shared allocation, inherited `EEXIST`, all control
+attribute-prefix failures with a live sibling, exclusive control/source conflicts,
+generation saturation on binding, parse/start failures and exact open-error
+propagation. Early readers and queued work run before parse/start completion.
+All success/failure cases balance private/state/USB/HID ownership and leave parent
+driver data untouched.
+
+Barrier cases block a notification callback, work before its callback, or a raw
+source report before state-lock acquisition. Teardown must invalidate gates
+before waits, retain backing memory/pins as needed, and drain before freeing.
+A late source report after source unbind must leave the surviving controller
+unknown. The test runs no RF/USB helper; unexpected command paths cannot be
+satisfied by permissive transport stubs.
+
+Named **in-memory source mutations** verify harness sensitivity: omitting source
+unbind fails the close-order ownership assertion; bypassing the source-ownership
+check fails the unknown-cache assertion after the blocked raw callback. Both
+compiler variants reject both mutations. These are deliberate fault injections,
+not defects claimed in the compat baseline or accepted source, and no working
+files were mutated. The earlier first-harness log predates seven extra cases;
+the accepted final manifest/logs contain all 1,812.
+
+### Full Validation And Limits
+
+| Check | Result |
+| --- | --- |
+| Entry and final isolated source suite | **184 passed, zero skips**; same unittest method count, expanded C harness coverage; no tracebacks/ignored destructor exceptions |
+| Original compat focused suite | **55 passed**, independently re-run |
+| Sanitized accessory/state/protocol harnesses | GCC and Clang, all passing: 1,812 accessory scenarios, 31 standalone-state scenarios, 140,157 protocol cases per compiler |
+| Repeats | Ten runs of all six compiler variants; 60 unittest invocations; 36,240 integrated accessory scenario invocations |
+| Both kernel configurations | All four modules build with `KCFLAGS='-Wall -Werror'`, current kernel Clang/`LLVM=1` and LTS GCC |
+| Project quality | C/Python formatting, strict client/create-fake-device mypy, pylint, bytecode and whitespace pass |
+| Python API/settings inventory | All 276 profiles unchanged |
+| Generation | All 276 candidate fixtures/AppStream reproducible; only the two-file Dock Pro fixture delta from entry; README/udev checks pass |
+| Preservation audit | Existing attribute declarations/creation order, accessory command policy, direct/common/protocol source, production Python APIs, installed metadata and packaging preserved; baseline refs/tag unchanged |
+
+Built driver tree: `a785a7bab976e3fb6fc0052533acb4af03dc14a5`. Builds use
+`7.2.10-1-cachyos` and `6.18.55-2-cachyos-lts`. The only current-kernel notice is
+the existing Clang 23.1.1 versus 23.1.3 version difference; LTS has no warnings.
+Full logs/module hashes and the 433-file tested source/script/fixture manifest
+are retained.
+
+No install, module load, daemon restart, physical hardware operation,
+implementation push or promotion occurred. Fake primitives do not establish
+actual kernfs/HID/workqueue scheduling or firmware behavior. Live serial stability,
+identity-fenced relay settings, 8 kHz controls, scroll/lighting relay behavior,
+physical plate input acceptance and daemon/client integration remain pending.
+No automatic pairing/scanning, child discovery or input grabbing was added.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-22/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase3-attachment-entry.json` | `94fa0fbdda2fb13cf28765c4633b51b99fe8fc518e207acd3aab4b4b7736aee5` |
+| `phase3-attachment-mutation-source-unbind-omitted.log` | `82642b921b7819a3d8c2ef4db389607d547d0c381d5c7ab1f598b84223f25a4a` |
+| `phase3-attachment-mutation-source-gate-bypassed.log` | `906f48f940d2619a7178f2702f89f1bdd0c07c021d06b2f1310ea82fe99be703` |
+| `phase3-attachment-tests.json` | `5182e5333c5325eea86428ad7f98852c9fcd654597428706fa4d01e3cd821517` |
+| `phase3-attachment-kernel-builds.json` | `c46b44d755008a9fc0ad607d7d59ad9f8d0f0bb2dd0e5f7d361f4d5ac933e53c` |
+| `phase3-attachment-quality.json` | `581a1a88cf70384ad801988537cbdf91d8e01f6da4d9f550bb51a08a2e543d50` |
+| `phase3-attachment-generation.json` | `6f7608235c4b5d1aab78554b6b9f3536ebaf3317143bae54f80e06d464a41fe2` |
+| `phase3-attachment-stress.json` | `d030ab59c99eaf6d2e39f33ffa1b295e3fc7a7a7ed69954f9eafcefbb4022bcb` |
+| `phase3-attachment-profile-api.json` | `98e60c0efab2f420dc09daee261342ec47466e52573ba65e030ff7f3741b72f1` |
+| `phase3-attachment-preserved-behavior.json` | `30e87d80b2bb865ea8cd0c659eefcdde872f77cd1330f21fbe1fcb2f2de8c3df` |
+
 ## Outstanding Gates
 
-Remaining Phase 3 dock probe/interface/relay integration and notification publication, public dock
+Remaining Phase 3 live identity/settings relay integration, public dock
 transport/identity APIs, dock driver support,
 control-panel changes, candidate packages, and every physical acceptance scenario
 are pending. Current kernel compilation is not validation of the still-unwritten
