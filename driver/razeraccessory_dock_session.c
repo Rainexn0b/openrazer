@@ -36,13 +36,34 @@ static int razer_dock_parse_number(const char *text, u64 *number)
     return 0;
 }
 
+static int razer_dock_parse_header(char **parts, struct razer_dock_token *token)
+{
+    int err;
+
+    if (strcmp(parts[0], "1") || strcmp(parts[3], "1") || strcmp(parts[4], "00e8"))
+        return -EINVAL;
+    err = razer_dock_parse_number(parts[1], &token->instance);
+    return err ? err : razer_dock_parse_number(parts[2], &token->generation);
+}
+
+static int razer_dock_parse_target_serial(const char *text, char *output)
+{
+    struct razer_report serial = {0};
+    size_t length = strlen(text);
+
+    if (!length || length > RAZER_DOCK_SERIAL_MAX)
+        return -EINVAL;
+    serial.data_size = length;
+    memcpy(serial.arguments, text, length);
+    return razer_dock_decode_serial(&serial, output, RAZER_DOCK_SERIAL_MAX + 1);
+}
+
 int razer_dock_parse_poll_target(const char *buf, size_t count, struct razer_dock_poll_target *target)
 {
     struct razer_dock_poll_target decoded = {0};
-    struct razer_report serial = {0};
     char text[RAZER_DOCK_POLL_TEXT_MAX], *cursor = text, *parts[7];
     u64 rate;
-    size_t i, length;
+    size_t i;
     int err;
 
     if (!buf || !target || !count || count >= sizeof(text) || memchr(buf, '\0', count))
@@ -56,11 +77,9 @@ int razer_dock_parse_poll_target(const char *buf, size_t count, struct razer_doc
         if (!parts[i])
             return -EINVAL;
     }
-    if (cursor || strcmp(parts[0], "1") || strcmp(parts[3], "1") || strcmp(parts[4], "00e8"))
+    if (cursor)
         return -EINVAL;
-    err = razer_dock_parse_number(parts[1], &decoded.token.instance);
-    if (!err)
-        err = razer_dock_parse_number(parts[2], &decoded.token.generation);
+    err = razer_dock_parse_header(parts, &decoded.token);
     if (!err)
         err = razer_dock_parse_number(parts[6], &rate);
     if (err)
@@ -68,12 +87,7 @@ int razer_dock_parse_poll_target(const char *buf, size_t count, struct razer_doc
     if (rate > 65535 || !razer_dock_poll_rate_supported(rate))
         return -EINVAL;
     decoded.rate = rate;
-    length = strlen(parts[5]);
-    if (!length || length > RAZER_DOCK_SERIAL_MAX)
-        return -EINVAL;
-    serial.data_size = length;
-    memcpy(serial.arguments, parts[5], length);
-    err = razer_dock_decode_serial(&serial, decoded.serial, sizeof(decoded.serial));
+    err = razer_dock_parse_target_serial(parts[5], decoded.serial);
     if (err)
         return err;
     *target = decoded;
