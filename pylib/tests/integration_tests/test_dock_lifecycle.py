@@ -39,8 +39,11 @@ class LifecycleFixture(dbus.service.Object):
         self.collection.add(PARENT, 'DOCK123', Mock())
         self.parent = self.collection[PARENT].identity
         self.manager = DockLifecycle(self.state, self.collection, lambda session, current: DockNagaService(session, current, 'test'),
-                                     control_factory=self.control)
+                                     control_factory=self.control, settings=self.settings_store())
         super().__init__(bus, '/test/dock')
+
+    def settings_store(self):
+        return None
 
     def control(self, *args):
         fixture = self
@@ -103,7 +106,7 @@ class LifecycleFixture(dbus.service.Object):
         self.loop.quit()
 
 
-def run_fixture(ready):
+def run_fixture(ready, fixture_class=LifecycleFixture):
     from dbus.mainloop.glib import DBusGMainLoop
     from gi.repository import GLib
     fixture = None
@@ -116,7 +119,7 @@ def run_fixture(ready):
             (root / 'mouse_connected').write_bytes(b'1\n')
             (root / 'mouse_identity').write_bytes(DockTarget(1, 1, 'NAGA123').header() + b'\n')
             loop = GLib.MainLoop()
-            fixture = LifecycleFixture(dbus.SessionBus(), loop, root, ready)
+            fixture = fixture_class(dbus.SessionBus(), loop, root, ready)
             fixture.manager.refresh(fixture.parent, root).result(5)
         except BaseException:
             ready.send(traceback.format_exc())
@@ -135,6 +138,8 @@ def run_fixture(ready):
 
 
 class DockLifecycleBusTest(unittest.TestCase):
+    FIXTURE = LifecycleFixture
+
     def setUp(self):
         if os.environ.get('OPENRAZER_FAKE_TEST_BUS') != '1':
             self.skipTest('Use scripts/ci/test-isolated.py; never use the desktop bus')
@@ -142,7 +147,7 @@ class DockLifecycleBusTest(unittest.TestCase):
         context = multiprocessing.get_context('spawn')
         self.ready, child_ready = context.Pipe(duplex=False)
         self.addCleanup(self.ready.close)
-        self.process = context.Process(target=run_fixture, args=(child_ready,))
+        self.process = context.Process(target=run_fixture, args=(child_ready, self.FIXTURE))
         try:
             self.process.start()
         except BaseException:

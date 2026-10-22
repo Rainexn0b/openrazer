@@ -18,7 +18,11 @@ from types import SimpleNamespace
 
 from openrazer_daemon.misc.device_identity import DeviceRoute
 from openrazer_daemon.misc.device_lifecycle import ConstructionResources, DiscoveryCancelled, release_device
-from openrazer_daemon.misc.dock_transport import DockControl, DockDisconnectedError
+from openrazer_daemon.misc.dock_settings import DockSettingsStore
+from openrazer_daemon.misc.dock_transport import DockControl, DockDisconnectedError, DockSetting, validate_values
+
+
+MAX_DOCK_SETTING_JOBS = 16
 
 
 @dataclass(eq=False)
@@ -30,6 +34,7 @@ class _Child:
     identity: object = None
     available: bool = False
     retired: bool = False
+    setting_jobs: int = 0
     _construction_resources: ConstructionResources = field(default_factory=ConstructionResources)
 
 
@@ -46,7 +51,7 @@ class _Parent:
 
 
 class DockLifecycle:
-    def __init__(self, state, collection, child_factory, *, control_factory=DockControl, logger=None):
+    def __init__(self, state, collection, child_factory, *, control_factory=DockControl, logger=None, settings=None):
         self.state = state
         self.collection = collection
         self._child_factory = child_factory
@@ -55,6 +60,11 @@ class DockLifecycle:
         self._parents = {}
         self._workers = set()
         self._stopping = False
+        self._settings = DockSettingsStore() if settings is None else settings
+
+    @property
+    def settings(self):
+        return self._settings
 
     @staticmethod
     def _failed(error):
@@ -163,6 +173,8 @@ class DockLifecycle:
             child.session.retire()
         if child.identity is not None and self.collection.is_current(child.identity):
             del self.collection[child.identity.route.device_id]
+        if child.identity is not None:
+            self.settings.invalidate(child.identity)
         entry.retiring.append(child)
 
     def _drain_children(self, entry):
@@ -207,6 +219,8 @@ class DockLifecycle:
             with self.state.lock:
                 if entry.child is not None:
                     entry.child.available = False
+                    if entry.child.identity is not None:
+                        self.settings.invalidate(entry.child.identity)
             raise
         with self.state.lock:
             self._check(entry)
@@ -265,6 +279,118 @@ class DockLifecycle:
                 self._drain_children(entry)
             raise
 
+    def _capture_setting(self, identity):
+        # Shared lock held; exact record ownership is distinct from availability.
+        entry = self._parents.get(identity.route.physical_id)
+        child = None if entry is None else entry.child
+        if child is None or child.identity is not identity or self._owned(entry, child) is not identity:
+            raise OSError(errno.ESTALE, 'Setting request belongs to a retired registration')
+        return entry, child
+
+    def _check_setting(self, entry, child, identity, intent=None):
+        with self.state.lock:
+            if self._capture_setting(identity) != (entry, child):
+                raise OSError(errno.ESTALE, 'Setting request changed registration')
+            if intent is not None and not self.settings.current(intent):
+                raise OSError(errno.ESTALE, 'Setting request was superseded')
+            if self._ready(entry, child) is None:
+                raise OSError(errno.EAGAIN, 'Dock registration is currently unavailable')
+
+    def setting_snapshot(self, identity, setting):
+        with self.state.lock:
+            self._capture_setting(identity)
+            return self.settings.snapshot(identity, setting)
+
+    def _queue_setting(self, entry, child, action):
+        # Shared lock held. Bound threads as well as RF traffic. A rejected new
+        # write still retains requested intent, but requires an explicit retry.
+        if child.setting_jobs >= MAX_DOCK_SETTING_JOBS:
+            return self._failed(OSError(errno.EBUSY, 'Dock setting request queue is full'))
+        child.setting_jobs += 1
+
+        def finished():
+            child.setting_jobs -= 1
+        return self._start_worker(entry, Future(), action, finished)
+
+    def read_setting(self, identity, setting):
+        if not isinstance(setting, DockSetting):
+            return self._failed(ValueError('Unknown dock setting'))
+        if setting is DockSetting.LIGHTING:
+            return self._failed(OSError(errno.EOPNOTSUPP, 'Lighting has no validated visual-state getter'))
+        with self.state.lock:
+            try:
+                entry, child = self._capture_setting(identity)
+            except OSError as error:
+                return self._failed(error)
+            return self._queue_setting(entry, child, lambda _entry: self._read_setting(entry, child, identity, setting))
+
+    def write_setting(self, identity, setting, values):
+        try:
+            validate_values(setting, values)
+            with self.state.lock:
+                entry, child = self._capture_setting(identity)
+                intent = self.settings.request(identity.serial, setting, values)
+                return self._queue_setting(entry, child, lambda _entry: self._write_setting(entry, child, identity, intent))
+        except (OSError, ValueError) as error:
+            return self._failed(error)
+
+    def restore_setting(self, identity, setting):
+        try:
+            with self.state.lock:
+                entry, child = self._capture_setting(identity)
+                intent = self.settings.requested(identity.serial, setting)
+                if intent is None:
+                    raise OSError(errno.ENODATA, 'No requested setting to restore')
+                return self._queue_setting(entry, child, lambda _entry: self._write_setting(entry, child, identity, intent))
+        except (OSError, ValueError) as error:
+            return self._failed(error)
+
+    def _setting_error(self, entry, child, identity, setting, error, writing=False):
+        with self.state.lock:
+            if self._owned(entry, child) is not identity:
+                return
+            self.settings.invalidate(identity)
+            if isinstance(error, DockDisconnectedError):
+                self._retire_child(entry)
+            else:
+                child.available = False
+                if writing:
+                    self.settings.unconfirmed(identity, setting)
+        if isinstance(error, DockDisconnectedError):
+            self._drain_children(entry)  # Unpublish/drain only, never re-query.
+
+    def _read_setting(self, entry, child, identity, setting):
+        self._check_setting(entry, child, identity)
+        try:
+            values = child.session.read(setting)
+        except OSError as error:
+            self._setting_error(entry, child, identity, setting, error)
+            raise
+        with self.state.lock:
+            self._check_setting(entry, child, identity)
+            self.settings.observe(identity, setting, values)
+            return self.settings.snapshot(identity, setting)
+
+    def _write_setting(self, entry, child, identity, intent):
+        # Intent durability precedes physical I/O. Never persist an observed
+        # success flag or kernel/daemon token, and never retry a failed write.
+        self.settings.flush()
+        self._check_setting(entry, child, identity, intent)
+        try:
+            child.session.write(intent.setting, intent.values)
+        except OSError as error:
+            self._setting_error(entry, child, identity, intent.setting, error, writing=True)
+            raise
+        with self.state.lock:
+            try:
+                self._check_setting(entry, child, identity, intent)
+            except OSError:
+                if self._owned(entry, child) is identity:
+                    self.settings.unconfirmed(identity, intent.setting)
+                raise
+            self.settings.confirm(identity, intent)
+            return self.settings.snapshot(identity, intent.setting)
+
     def detach(self, parent):
         """Fence immediately, then asynchronously unpublish/drain without I/O."""
         with self.state.lock:
@@ -316,4 +442,9 @@ class DockLifecycle:
                 except Exception as error:
                     self.logger.warning('Could not drain dock resources: %s', error)
                     complete = False
+        try:
+            self.settings.flush()  # Requested intent only; no device access.
+        except Exception as error:
+            self.logger.warning('Could not flush pending dock intent: %s', error)
+            complete = False
         return complete
