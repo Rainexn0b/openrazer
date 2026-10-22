@@ -4,6 +4,7 @@
 
 from collections import deque
 import errno
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -229,10 +230,12 @@ class DockTransportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / PARENT
             path.mkdir()
+            (path / 'device_serial').write_bytes(b'DOCK123\n')
             (path / 'mouse_connected').write_bytes(b'1\n')
             (path / 'mouse_identity').write_bytes(IDENTITY)
             (path / 'mouse_poll_rate').write_bytes(payload((8000,)))
             control = DockControl(path, self.parent, self.current)
+            self.addCleanup(control.close)
             self.assertEqual(control.discover(), TARGET)
             mouse = control.bind(TARGET, lambda child: True)
             self.assertEqual(mouse.read(DockSetting.POLL_RATE), (8000,))
@@ -242,23 +245,76 @@ class DockTransportTest(unittest.TestCase):
             self.assert_errno(errno.EPROTO, control.discover)
             control.close()
 
+    def test_reused_sysfs_path_never_redirects_a_pinned_parent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / PARENT
+            path.mkdir()
+            for name, value in (('device_serial', b'DOCK123\n'), ('mouse_connected', b'1\n'), ('mouse_identity', IDENTITY)):
+                (path / name).write_bytes(value)
+            control = DockControl(path, self.parent, self.current)
+            try:
+                self.assertEqual(control.discover(), TARGET)
+                directory = control._io._directory
+                retired = path.with_name('retired')
+                path.rename(retired)
+                path.mkdir()
+                for name, value in (('device_serial', b'DOCK123\n'), ('mouse_connected', b'1\n'), ('mouse_identity', DockTarget(18, 1, 'OTHER').header() + b'\n')):
+                    (path / name).write_bytes(value)
+                self.assertEqual(control.discover(), TARGET)
+                (retired / 'mouse_connected').unlink()
+                self.assert_errno(errno.ENOENT, control.discover)
+                # The collection still says the old record is current; a fresh
+                # open must nevertheless reject this different physical dock.
+                (path / 'device_serial').write_bytes(b'OTHERDOCK\n')
+                replacement = DockControl(path, self.parent, self.current)
+                self.assert_errno(errno.ESTALE, replacement.discover)
+                self.assertIsNone(replacement._io._directory)
+                replacement.close()
+            finally:
+                control.close()
+            with self.assertRaises(OSError) as raised:
+                os.fstat(directory)
+            self.assertEqual(raised.exception.errno, errno.EBADF)
+
+    def test_initial_physical_serial_failure_releases_pin_before_mouse_access(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / PARENT
+            path.mkdir()
+            for content in (b'', b'OTHERDOCK\n', b'DOCK123', b'DOCK123\n\n', b'DOCK123\0\n', b'DOCK123' + b'X' * 40):
+                (path / 'device_serial').write_bytes(content)
+                control = DockControl(path, self.parent, self.current)
+                self.assert_errno(errno.ESTALE, control.discover)
+                self.assertIsNone(control._io._directory)
+                control.close()
+            (path / 'device_serial').unlink()
+            control = DockControl(path, self.parent, self.current)
+            self.assert_errno(errno.ENOENT, control.discover)
+            self.assertIsNone(control._io._directory)
+            control.close()
+
     def test_short_write_or_close_error_is_not_retried(self):
         # Exercise the actual unbuffered file writer, without touching sysfs.
         control = DockControl('/fake/' + PARENT, self.parent, self.current)
+        # The pin itself is exercised with real temporary directories above.
+        control._io._directory = 321
         stream = Mock()
         stream.__enter__ = Mock(return_value=stream)
         stream.__exit__ = Mock(return_value=False)
         stream.write.return_value = 1
-        with patch.object(Path, 'open', return_value=stream) as opened:
+        with patch('openrazer_daemon.misc.dock_transport.os.open', return_value=654) as opened, \
+                patch('openrazer_daemon.misc.dock_transport.os.fdopen', return_value=stream) as wrapped:
             self.assert_errno(errno.EIO, control._io.write, 'mouse_poll_rate', payload((8000,)))
-        opened.assert_called_once_with('wb', buffering=0)
+        opened.assert_called_once_with('mouse_poll_rate', os.O_WRONLY | os.O_TRUNC | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=321)
+        wrapped.assert_called_once_with(654, 'wb', buffering=0)
         stream.write.assert_called_once()
         stream.reset_mock()
         stream.write.return_value = len(payload((8000,)))
         stream.__exit__.side_effect = OSError(errno.EIO, 'Unconfirmed close')
-        with patch.object(Path, 'open', return_value=stream):
+        with patch('openrazer_daemon.misc.dock_transport.os.open', return_value=654), \
+                patch('openrazer_daemon.misc.dock_transport.os.fdopen', return_value=stream):
             self.assert_errno(errno.EIO, control._io.write, 'mouse_poll_rate', payload((8000,)))
         stream.write.assert_called_once()
+        control._io._directory = None
 
     def test_retirement_drains_inflight_io_and_fences_queued_settings(self):
         entered, release, retired, closed, queued = (threading.Event() for _ in range(5))

@@ -10,6 +10,7 @@ Retire under the collection lock if needed; call close/drain outside that lock.
 """
 
 import errno
+import os
 import re
 import threading
 from dataclasses import dataclass
@@ -141,19 +142,51 @@ def parse_response(data, setting=None):
 
 
 class _Sysfs:
-    def __init__(self, path):
+    def __init__(self, path, serial):
         self.path = Path(path)
+        self.serial = serial
+        self._directory = None
+
+    @staticmethod
+    def _file(directory, name, mode):
+        flags = os.O_RDONLY if mode == 'rb' else os.O_WRONLY | os.O_TRUNC
+        descriptor = os.open(name, flags | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=directory)
+        try:
+            return os.fdopen(descriptor, mode, buffering=0)
+        except BaseException:
+            os.close(descriptor)
+            raise
+
+    def _root(self):
+        if self._directory is None:
+            # Follow the normal /sys/bus/hid/devices symlink once, then pin the
+            # directory inode. A reused pathname must never redirect this route.
+            directory = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                with self._file(directory, 'device_serial', 'rb') as stream:
+                    if stream.read(24) != self.serial.encode('ascii') + b'\n':
+                        raise _stale()
+            except BaseException:
+                os.close(directory)
+                raise
+            self._directory = directory
+        return self._directory
 
     def read(self, name):
-        with (self.path / name).open('rb') as stream:
+        with self._file(self._root(), name, 'rb') as stream:
             return stream.read(_MAX_TEXT)
 
     def write(self, name, payload):
         # One unbuffered write, never a userspace short-write retry. A failed
         # write/close is an unconfirmed physical outcome, not persisted success.
-        with (self.path / name).open('wb', buffering=0) as stream:
+        with self._file(self._root(), name, 'wb') as stream:
             if stream.write(payload) != len(payload):
                 raise OSError(errno.EIO, 'Short dock sysfs write')
+
+    def close(self):
+        directory, self._directory = self._directory, None
+        if directory is not None:
+            os.close(directory)
 
 
 class DockControl:
@@ -172,7 +205,7 @@ class DockControl:
             raise ValueError('A dock session needs an exact registered physical parent')
         self._parent = parent
         self._parent_current = parent_current
-        self._io = _Sysfs(path) if io is None else io
+        self._io = _Sysfs(path, parent.serial) if io is None else io
         self._retired = threading.Event()
         self._gate = threading.RLock()
 
@@ -221,7 +254,9 @@ class DockControl:
     def close(self):
         self.retire()
         with self._gate:
-            pass  # Drain operations; no queries or close-time mode writes.
+            close = getattr(self._io, 'close', None)
+            if close is not None:
+                close()  # Drain/release the directory pin, never query hardware.
 
 
 class DockMouseSession:
