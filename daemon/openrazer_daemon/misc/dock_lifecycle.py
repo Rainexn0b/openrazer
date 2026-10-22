@@ -1,0 +1,308 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+"""Explicit, worker-owned dock registration. Not wired to production discovery.
+
+Share the daemon's DeviceLifecycle and DeviceCollection, not a second serial map.
+Factories must construct unpublished, I/O-free services; only this coordinator
+may publish them. Public requests return Futures, never perform device I/O or
+join a worker. close() is a blocking shutdown drain, called outside collection
+locks. There are no refresh timers, automatic retries, pairing or handover here.
+"""
+
+from concurrent.futures import Future
+from dataclasses import dataclass, field
+import errno
+import logging
+import threading
+from types import SimpleNamespace
+
+from openrazer_daemon.misc.device_identity import DeviceRoute
+from openrazer_daemon.misc.device_lifecycle import ConstructionResources, DiscoveryCancelled, release_device
+from openrazer_daemon.misc.dock_transport import DockControl, DockDisconnectedError
+
+
+@dataclass(eq=False)
+class _Child:
+    epoch: object
+    target: object
+    session: object = None
+    service: object = None
+    identity: object = None
+    available: bool = False
+    retired: bool = False
+    _construction_resources: ConstructionResources = field(default_factory=ConstructionResources)
+
+
+@dataclass(eq=False)
+class _Parent:
+    identity: object
+    path: str
+    control: object = None
+    child: object = None
+    active: object = None
+    cleanup: object = None
+    retired: bool = False
+    retiring: list = field(default_factory=list)
+
+
+class DockLifecycle:
+    def __init__(self, state, collection, child_factory, *, control_factory=DockControl, logger=None):
+        self.state = state
+        self.collection = collection
+        self._child_factory = child_factory
+        self._control_factory = control_factory
+        self.logger = logger or logging.getLogger('razer.dock')
+        self._parents = {}
+        self._workers = set()
+        self._stopping = False
+
+    @staticmethod
+    def _failed(error):
+        future = Future()
+        future.set_exception(error)
+        return future
+
+    def _parent_current(self, entry):
+        with self.state.lock:
+            return (not self._stopping and not self.state.stopping and not entry.retired
+                    and self._parents.get(entry.identity.route.device_id) is entry
+                    and self.collection.is_current(entry.identity))
+
+    def _ready(self, entry, child):
+        with self.state.lock:
+            if (self._parent_current(entry) and entry.child is child and not child.retired
+                    and self.state.current(child.epoch) and child.epoch.published and child.available
+                    and child.identity is not None and self.collection.is_current(child.identity)):
+                return child.identity
+            return None
+
+    def _check(self, entry):
+        if not self._parent_current(entry):
+            raise DiscoveryCancelled()
+
+    def refresh(self, parent, path):
+        """One explicit discovery request; concurrent requests coalesce, no loop."""
+        with self.state.lock:
+            if self._stopping or self.state.stopping or not self.collection.is_current(parent):
+                return self._failed(DiscoveryCancelled())
+            key = parent.route.device_id
+            entry = self._parents.get(key)
+            if entry is None:
+                entry = _Parent(parent, str(path))
+                self._parents[key] = entry
+            elif entry.identity is not parent or entry.path != str(path) or entry.retired:
+                return self._failed(OSError(errno.EBUSY, 'Previous dock registration has not drained'))
+            if entry.active is not None:
+                return entry.active
+            return self._spawn(entry, 'active', self._refresh)
+
+    def _spawn(self, entry, attribute, action):
+        # Caller holds the shared lock. The worker cannot enter I/O until it has
+        # left that lock. Own it before start, and through Future callbacks.
+        future = Future()
+        setattr(entry, attribute, future)
+
+        def run():
+            result, error = None, None
+            try:
+                if future.set_running_or_notify_cancel():
+                    with self.state.gate(entry.identity.route.device_id + '/slot1'):
+                        result = action(entry)
+            except BaseException as caught:
+                error = caught
+            finally:
+                with self.state.lock:
+                    if getattr(entry, attribute) is future:
+                        setattr(entry, attribute, None)
+                try:
+                    if not future.cancelled():
+                        if error is None:
+                            future.set_result(result)
+                        else:
+                            future.set_exception(error)
+                finally:
+                    with self.state.lock:
+                        self._workers.discard(threading.current_thread())
+                        self.state.workers.discard(threading.current_thread())
+
+        worker = threading.Thread(target=run, name='razer-dock-lifecycle', daemon=True)
+        self._workers.add(worker)
+        self.state.workers.add(worker)
+        try:
+            worker.start()
+        except BaseException as error:
+            self._workers.discard(worker)
+            self.state.workers.discard(worker)
+            setattr(entry, attribute, None)
+            future.set_exception(error)
+        return future
+
+    def _retire_child(self, entry):
+        # Shared lock held. Fence/detach only; never wait or unpublish here.
+        child = entry.child
+        if child is None:
+            return
+        entry.child = None
+        child.retired, child.available = True, False
+        child.epoch.cancelled.set()
+        child.epoch.published = False
+        if self.state.epochs.get(child.epoch.device_id) is child.epoch:
+            self.state.retire(child.epoch.device_id)
+        if child.session is not None:
+            child.session.retire()
+        if child.identity is not None and self.collection.is_current(child.identity):
+            del self.collection[child.identity.route.device_id]
+        entry.retiring.append(child)
+
+    def _drain_children(self, entry):
+        # Parent gate held, shared lock NOT held. Failed callbacks/claims remain
+        # owned in the same quarantine used by direct construction rollback.
+        with self.state.lock:
+            children = list(entry.retiring)
+        complete = True
+        for child in children:
+            released = release_device(child, rollback=True, logger=self.logger)
+            with self.state.lock:
+                if released:
+                    if self.state.quarantined.get(child.epoch) is child:
+                        del self.state.quarantined[child.epoch]
+                    self.state.release_claim(child.epoch)
+                    entry.retiring.remove(child)
+                else:
+                    self.state.quarantine(child.epoch, child)
+                    complete = False
+        return complete
+
+    def _refresh(self, entry):
+        self._check(entry)
+        if not self._drain_children(entry):
+            raise OSError(errno.EBUSY, 'Previous dock child cleanup remains quarantined')
+        if entry.control is None:
+            control = self._control_factory(entry.path, entry.identity, lambda parent: parent is entry.identity and self._parent_current(entry))
+            with self.state.lock:
+                entry.control = control
+                if not self._parent_current(entry):
+                    control.retire()
+            self._check(entry)
+        try:
+            target = entry.control.discover()
+        except DockDisconnectedError:
+            with self.state.lock:
+                self._retire_child(entry)
+            if not self._drain_children(entry):
+                raise OSError(errno.EBUSY, 'Disconnected child cleanup remains quarantined')
+            return None
+        except BaseException:
+            with self.state.lock:
+                if entry.child is not None:
+                    entry.child.available = False
+            raise
+        with self.state.lock:
+            self._check(entry)
+            if entry.child is not None and entry.child.target == target and self._ready(entry, entry.child) is not None:
+                return entry.child.identity
+            # A successful fresh identity can make an unknown child ready again.
+            if (entry.child is not None and entry.child.target == target and not entry.child.retired
+                    and entry.child.identity is not None and self.collection.is_current(entry.child.identity)
+                    and self.state.current(entry.child.epoch) and entry.child.epoch.published):
+                entry.child.available = True
+                return entry.child.identity
+            self._retire_child(entry)
+        if not self._drain_children(entry):
+            raise OSError(errno.EBUSY, 'Replacement child cleanup remains quarantined')
+        child = None
+        try:
+            with self.state.lock:
+                self._check(entry)
+                device_id = entry.identity.route.device_id + '/slot1'
+                if device_id in self.state.epochs or device_id in self.collection:
+                    raise OSError(errno.EBUSY, 'Logical dock route is already owned')
+                epoch = self.state.observe(SimpleNamespace(sys_name=device_id, sys_path=entry.path))
+                child = _Child(epoch, target)
+                entry.child = child
+                self.state.reserve_serial(epoch, target.serial, self.collection)
+            session = entry.control.bind(target, lambda bound: child.session is bound and self._ready(entry, child) is not None)
+            child.session = session
+            child._construction_resources.own(session.close)
+            service = self._child_factory(session, lambda: self._ready(entry, child))
+            child.service = service
+            child._construction_resources.own(service.close)
+            child._construction_resources.own(service._unpublish_dbus)
+            # Factory work may have waited. Confirm the whole kernel tuple again
+            # before publication; never retry/adopt a changed target in this job.
+            self._check(entry)
+            epoch.check()
+            if entry.control.discover() != target:
+                raise OSError(errno.ESTALE, 'Dock identity changed during child construction')
+            self._check(entry)
+            epoch.check()
+            service._publish_dbus()
+            with self.state.lock:
+                self._check(entry)
+                epoch.check()
+                self.state.reserve_serial(epoch, target.serial, self.collection)
+                route = DeviceRoute(device_id, entry.identity.route.device_id, entry.identity.serial, 1)
+                self.collection.add(device_id, target.serial, service, route=route)
+                child.identity = self.collection[device_id].identity
+                epoch.published, child.available = True, True
+            return child.identity
+        except BaseException:
+            if child is not None:
+                with self.state.lock:
+                    if entry.child is child:
+                        self._retire_child(entry)
+                self._drain_children(entry)
+            raise
+
+    def detach(self, parent):
+        """Fence immediately, then asynchronously unpublish/drain without I/O."""
+        with self.state.lock:
+            entry = self._parents.get(parent.route.device_id)
+            if entry is None or entry.identity is not parent:
+                future = Future()
+                future.set_result(None)
+                return future
+            self._retire_parent(entry)
+            if self._stopping:
+                return self._failed(DiscoveryCancelled())
+            if entry.cleanup is not None:
+                return entry.cleanup
+            return self._spawn(entry, 'cleanup', self._cleanup)
+
+    def _retire_parent(self, entry):
+        entry.retired = True
+        if entry.control is not None:
+            entry.control.retire()
+        self._retire_child(entry)
+
+    def _cleanup(self, entry):
+        complete = self._drain_children(entry)
+        if entry.control is not None:
+            entry.control.close()
+        if not complete:
+            raise OSError(errno.EBUSY, 'Dock child resources remain quarantined')
+        with self.state.lock:
+            if self._parents.get(entry.identity.route.device_id) is entry:
+                del self._parents[entry.identity.route.device_id]
+
+    def close(self):
+        with self.state.lock:
+            if threading.current_thread() in self._workers:
+                raise RuntimeError('Dock shutdown must run outside its own workers/callbacks')
+            self._stopping = True
+            entries = list(self._parents.values())
+            for entry in entries:
+                self._retire_parent(entry)
+            workers = list(self._workers)
+        for worker in workers:
+            if worker is not threading.current_thread():
+                worker.join()
+        complete = True
+        for entry in entries:
+            with self.state.gate(entry.identity.route.device_id + '/slot1'):
+                try:
+                    self._cleanup(entry)
+                except Exception as error:
+                    self.logger.warning('Could not drain dock resources: %s', error)
+                    complete = False
+        return complete
