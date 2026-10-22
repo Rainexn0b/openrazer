@@ -91,7 +91,7 @@ int razer_dock_validate_reply(const struct razer_report *request, const struct r
  * Keep explicit device rejection distinct from an identical USB errno: only
  * a validated unsupported reply authorizes trying another command family.
  */
-static int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported)
+int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported)
 {
     struct usb_device *usb;
     struct usb_interface *intf;
@@ -288,17 +288,27 @@ static int razer_dock_get_poll_family_locked(struct hid_device *hdev, enum razer
     return err ? err : razer_dock_decode_poll_rate(&response, family, rate);
 }
 
-int razer_dock_get_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 *rate)
+int razer_dock_get_poll_rate_locked(struct hid_device *hdev, u16 *rate)
 {
     bool unsupported;
+    int err;
+
+    if (!rate)
+        return -EINVAL;
+    err = razer_dock_get_poll_family_locked(hdev, RAZER_DOCK_POLL_HYPER, rate, &unsupported);
+    if (unsupported)
+        err = razer_dock_get_poll_family_locked(hdev, RAZER_DOCK_POLL_PLAIN, rate, NULL);
+    return err;
+}
+
+int razer_dock_get_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 *rate)
+{
     int err;
 
     if (!rate || !lock)
         return -EINVAL;
     mutex_lock(lock);
-    err = razer_dock_get_poll_family_locked(hdev, RAZER_DOCK_POLL_HYPER, rate, &unsupported);
-    if (unsupported)
-        err = razer_dock_get_poll_family_locked(hdev, RAZER_DOCK_POLL_PLAIN, rate, NULL);
+    err = razer_dock_get_poll_rate_locked(hdev, rate);
     mutex_unlock(lock);
     return err;
 }
@@ -321,7 +331,7 @@ static int razer_dock_build_poll_write(u16 rate, enum razer_dock_poll_family fam
     return -EINVAL;
 }
 
-int razer_dock_set_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 rate)
+int razer_dock_set_poll_rate_locked(struct hid_device *hdev, u16 rate)
 {
     enum razer_dock_poll_family family = RAZER_DOCK_POLL_HYPER;
     struct razer_report request, response;
@@ -329,12 +339,9 @@ int razer_dock_set_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 ra
     u16 observed;
     int err;
 
-    if (!lock)
-        return -EINVAL;
     err = razer_dock_build_poll_write(rate, family, &request);
     if (err)
         return err;
-    mutex_lock(lock);
     err = razer_dock_exchange_locked(hdev, RAZER_DOCK_MOUSE, &request, &response, 0, &unsupported);
     if (unsupported) {
         family = RAZER_DOCK_POLL_PLAIN;
@@ -343,7 +350,7 @@ int razer_dock_set_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 ra
             err = razer_dock_exchange_locked(hdev, RAZER_DOCK_MOUSE, &request, &response, 0, NULL);
     }
     if (err)
-        goto out;
+        return err;
 
     /* A successful write ACK is not an applied observation. Verify using the
      * same family; do not retry a write or silently reinterpret another family.
@@ -351,7 +358,22 @@ int razer_dock_set_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 ra
     err = razer_dock_get_poll_family_locked(hdev, family, &observed, NULL);
     if (!err && observed != rate)
         err = -EIO;
-out:
+    return err;
+}
+
+int razer_dock_set_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 rate)
+{
+    struct razer_report request;
+    int err;
+
+    if (!lock)
+        return -EINVAL;
+    /* Preserve validation before lock acquisition in the existing wrapper. */
+    err = razer_dock_build_poll_write(rate, RAZER_DOCK_POLL_HYPER, &request);
+    if (err)
+        return err;
+    mutex_lock(lock);
+    err = razer_dock_set_poll_rate_locked(hdev, rate);
     mutex_unlock(lock);
     return err;
 }

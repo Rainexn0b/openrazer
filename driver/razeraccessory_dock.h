@@ -79,4 +79,12 @@ int razer_dock_get_mouse_serial(struct hid_device *hdev, struct mutex *lock, cha
 int razer_dock_get_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 *rate);
 int razer_dock_set_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 rate);
 
+/* Internal composable variants: caller MUST hold the same physical command
+ * mutex used by accessory I/O for the entire operation. These do not establish
+ * identity/lifetime authority; existing locking wrappers above retain policy.
+ */
+int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported);
+int razer_dock_get_poll_rate_locked(struct hid_device *hdev, u16 *rate);
+int razer_dock_set_poll_rate_locked(struct hid_device *hdev, u16 rate);
+
 #endif
