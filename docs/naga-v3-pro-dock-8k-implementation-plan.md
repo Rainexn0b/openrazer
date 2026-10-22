@@ -7,19 +7,20 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 184 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 186 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
-passes 1,812 cases per compiler, including descriptor and callback-drain checks.
+passes 1,822 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
-harness passes 31 scenarios. All three GCC/Clang ASan/UBSan harnesses pass ten
-repeated runs. Shared state is now attached to probe/raw/teardown; relay settings
-and live identity queries remain unpublished.
+harness passes 31 scenarios. The new verified-session harness passes 65,715
+cases per compiler. All eight GCC/Clang ASan/UBSan variants pass ten repeated
+runs. Shared state is attached to probe/raw/teardown; explicit identity queries
+and serial/token-bound polling are available in candidate kernel sysfs only.
 The current C source builds all four modules against both available kernel/header configurations;
 276 physical profile API/settings inventories match the Phase 2 entry checkpoint,
 and generated fixtures/AppStream remain byte-for-byte reproducible. Only the Dock
-Pro fixture intentionally gains two passive read-only files; other fixtures and
-Python capabilities remain unchanged. These are source/software results only:
-docked-Naga settings, candidate packages, and physical acceptance are still
+Pro fixture intentionally gains the passive and verified-session files; other
+fixtures and Python capabilities remain unchanged. These are source/software
+results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
 compiler-version notice are retained in the validation record.
 
@@ -182,10 +183,12 @@ their own regressions; they are not presented as behavior-preserving refactors.
   explicit busy/unsupported/timeout results, and appropriate RF command timing.
   - [x] Internal single-packet protocol core with strict correlation/checksum,
     separate status/USB errors, bounded decoding, and 31 ms mouse-command timing.
-    Validated source checkpoint: `a71c4a61`; no new published controls or callers.
-  - [ ] Connect it to lifetime- and identity-fenced dock controls; validate the
-    real transport before claiming dock relay support.
-- [ ] Implement reference-counted interface-shared link/DPI/paired-identity state,
+    Introduction checkpoint: `a71c4a61`; session callers were added separately below.
+  - [x] Connect polling/identity to host-fenced on-demand sessions at `b805b276`,
+    with whole-operation command locking and per-exchange route checks.
+  - [ ] Physical acceptance of framing, timing and relay behavior; software
+    observations/readback are not effective-frequency or firmware-atomic proof.
+- [x] Implement reference-counted interface-shared link/DPI/paired-identity state,
   bounded report decoding, and userspace notifications outside interrupt context.
   - [x] Bounded link/DPI decoder; notification reports are forwarded to HID,
     not consumed as translated input.
@@ -196,12 +199,10 @@ their own regressions; they are not presented as behavior-preserving refactors.
     keepalive open, and passive cached sysfs notifications at `9d251dd7`.
     Only the characterized interface-1/endpoint-`0x82` shape is newly matched;
     keyboard passthrough stays with generic HID. Resume invalidates the cache.
-  - [ ] Establish serial stability across real queries and fence relay settings.
-    Candidate contract: on-demand slots/serial/slots/serial/slots verification,
-    per-exchange host-generation checks, and versioned serial/token-bound polling
-    writes. See the selected session contract; final checkpoint validation is
-    pending and no hardware result is implied.
-- [ ] Publish initialized state before sysfs; return actual probe errors and
+  - [x] On-demand slots/serial/slots/serial/slots verification, per-exchange host
+    generation fences, and versioned serial/token-bound polling writes. Verified
+    source `b805b276`; finite host checks do not eliminate unreported USB swaps.
+- [x] Publish initialized state before sysfs; return actual probe errors and
   unwind attributes, HID ownership, queued work, and references on every failure.
   Do not copy the reference probe's free-and-return-zero failure path.
   - [x] Existing accessory probe/sysfs/HID lifetime foundation, including exact
@@ -210,30 +211,33 @@ their own regressions; they are not presented as behavior-preserving refactors.
   - [x] Extend probe unwind to shared references, subscriber/source pins,
     notification work, and owned HID open/close; test failed acquisition,
     publication, bind, parse/start/open, and callback draining.
-  - [ ] Extend the same guarantees to forthcoming live-query/settings operations.
-- [ ] Separate physical dock controls from mouse relay controls. Preserve dock
+  - [x] Gate queries until probe readiness; retain sysfs reader/HID/state lifetime
+    through on-demand sessions and reject queued old-generation work.
+- [x] Separate physical dock controls from mouse relay controls. Preserve dock
   lighting and default input forwarding; verify interface ownership/capabilities.
 - [ ] Implement the Naga V3 scroll protocol v2, Smart Reel payload, 50,000-DPI handling,
   and the applicable logo/wheel/thumb-grid relay commands for the V3 mouse.
-- [ ] Add live-slot polling configuration and verified reads, with plain-command
+- [x] Add live-slot polling configuration and verified reads, with plain-command
   fallback only when explicitly unsupported. Never silently replace a requested
   unsupported/malformed rate with a default such as 500 Hz.
   - [x] Internal six-rate helpers: slot-1 write, same-family readback, and explicit
     device-unsupported fallback only; the whole operation holds one command mutex.
-  - [ ] Gate and publish the helpers behind a stable recognized slot-1 identity.
-- [ ] Preserve all direct receiver activity/sysfs lifetime fixes. Extend C harnesses
+  - [x] Candidate `mouse_identity` and structured `mouse_poll_rate` sysfs contracts;
+    fresh recognized slot/serial checks before/after polling and exact readback.
+    No bare-rate write, automatic retry/rollback, persistence or D-Bus capability.
+- [x] Preserve all direct receiver activity/sysfs lifetime fixes. Extend C harnesses
   for malformed reports, interface detach order, work cancellation, and probe unwind.
 
 **Exit:** sanitized C harnesses and strict builds pass for all four modules on
 both intended GCC/Clang kernel configurations; no modules have been loaded yet.
 
-Current checkpoint validates the accessory lifetime foundation, protocol/state
-helpers, and passive notification attachment. It intentionally changes Dock Pro
-notification-interface binding and adds two cached read-only sysfs files; this is
-not a behavior-preserving refactor. Real queries/settings identity fencing and
-published relay/8 kHz controls remain pending. Phase 3 is not complete and docked
-Naga settings/remapping are not enabled. Host cache-token checks are not leases
-across USB or firmware-atomic identity guarantees.
+Current checkpoint validates notification attachment and candidate on-demand
+identity/polling sessions as source/software only. The lock-only protocol refactor
+`dc8f43f4` is separate from session functionality `b805b276`. Phase 3 remains open
+for the Naga-specific scroll/DPI/lighting relay commands, which must retain the
+direct-route regressions. Daemon/client dock integration, remapping and hardware acceptance
+remain pending. No module/package installation or remote promotion is authorized
+by these results. Host cache checks are not USB leases or firmware-atomic identity.
 
 ### Phase 4: Dock Daemon And Python Client
 

@@ -952,9 +952,154 @@ Artifacts under
 | `phase3-attachment-profile-api.json` | `98e60c0efab2f420dc09daee261342ec47466e52573ba65e030ff7f3741b72f1` |
 | `phase3-attachment-preserved-behavior.json` | `30e87d80b2bb865ea8cd0c659eefcdde872f77cd1330f21fbe1fcb2f2de8c3df` |
 
+## Phase 3 Verified Identity And Polling Sessions
+
+Date: 2026-10-22. Status: candidate kernel identity/polling path validated in
+software; **Phase 3 is not complete and hardware is not accepted**. Separate
+lock-only refactor: `dc8f43f4`. Final functionality/test source:
+`b805b276c070b6c59ae099c13db06b231a0b9008`.
+
+### Session And Exposure Contract
+
+The refactor exposes composable locked protocol bodies while preserving the
+existing wrappers' validation, wire/status policy, mutex boundaries and return
+values; all six previous sanitized variants pass at that commit. Functionality
+then adds an optional before/after exchange guard and
+`driver/razeraccessory_dock_session.c`, without changing legacy accessory/direct
+command policy.
+
+Identity verification is explicit and ordered:
+`slots → serial → slots → serial → slots`. Each inventory must recognize an
+available slot-1 Naga PID `00e8`; unknown/offline/other models stop before further
+relay traffic. Both bounded serial reads must agree. An explicit cached link-down,
+wrong control owner or missing notification source blocks queries. The read's
+entry generation is captured **before** waiting on the physical command mutex,
+not silently re-captured after queued work becomes stale.
+
+The same mutex serializes the whole session against physical accessory commands.
+Host route guards run before and after each exchange, including fallback and
+poll readback. A write requires a current confirmed serial/token target, fresh
+identity verification, exact same-family rate readback, and fresh identity again
+before success. A validated unsupported device reply alone permits plain-family
+fallback; retirement after that reply still blocks the fallback. No automatic
+retry, rewrite, rollback, cache persistence or requested-intent mutation is added.
+Failure after a write means **unconfirmed physical outcome**, not applied success.
+
+New control-interface contracts, specified with the feature in the contract
+document and real C tests, are:
+
+| File | Mode | Text |
+| --- | --- | --- |
+| `mouse_identity` | `0440` | `1:instance:generation:1:00e8:SERIAL\n` |
+| `mouse_poll_rate` | `0660` | `1:instance:generation:1:00e8:SERIAL:RATE\n` on read/write |
+
+Writes optionally omit the single terminal LF, but must retain canonical nonzero
+decimal tokens, schema/slot `1`, logical PID `00e8`, uppercase alphanumeric serial
+(1–22 bytes), and one of `125/500/1000/2000/4000/8000`. Bare rates, extra fields,
+coerced/signed/overflowing numbers, embedded NUL and unknown encodings fail; there
+is no 500-Hz default. Reads return identity with the observation, so a future
+child consumer must reject a tuple for another serial rather than adopt it.
+Invalid requested targets do no I/O and do not clear another valid observation.
+
+Probe readiness gates the new handlers. No probe, notification worker, raw,
+resume or cleanup path starts a query; the two previous passive readers remain
+byte-for-byte unchanged. Identity invalidation also notifies the new identity
+file from work context. Only the new explicit sysfs handlers invoke sessions.
+Physical dock serial/mode/VID:PID and normal HID forwarding remain unchanged.
+
+Kernel instance/generation tokens are module-lifetime guards, not persistent
+authorization or the future daemon's public generation. Consumers must discard
+them on topology/module/bus-owner changes and retain independent serial/parent
+lifecycle fencing. Finite USB exchanges cannot eliminate an **unreported
+same-model swap between messages** or undo a command already sent. Host checks
+are neither firmware-atomic serial addressing nor proof of effective 8 kHz input.
+
+### Real-Source Harness And Draft Red Evidence
+
+`daemon/tests/test_dock_session.py` compiles all real protocol/state/session cores,
+common USB/CRC/correlation and command builders, plus the actual new sysfs handlers.
+Scripted USB asserts exact commands/transactions/live-slot arguments and 31 ms
+waits while the physical mutex is held, rejecting unexpected I/O. Kernel refs,
+work and device primitives use the shared fake model. GCC/Clang use
+`-Wall -Wextra -Werror`, ASan/UBSan, pattern-initialized locals and pthread barriers.
+
+Each compiler passes **65,715 session cases**:
+
+| Section | Cases | Coverage |
+| --- | ---: | --- |
+| Parser | 65,552 | All 16-bit rates and canonical schema/target syntax; additional bound/overflow assertions |
+| Success/fallback | 25 | Coherent sysfs output, all six choices, valid plain fallback and high-rate fallback rejection |
+| Failures | 83 | Every identity/poll/post-verification stage, USB/status/checksum errors, wrong/offline models, serial disagreement/replacement, exact readback, preserved outputs/cache policy |
+| Route fences | 54 | Retirement at every write-session exchange boundary, newer identity preservation, blocked fallback, known down, no source, not ready and unconfirmed identity |
+| Queued read | 1 | Explicit pthread barrier: old generation captured before waiting cannot adopt a new identity after acquiring the mutex |
+
+The integrated probe sweep expands automatically to **1,822 cases** per compiler
+with 54 referenced attributes, maximum 32 per interface. It retains both detach
+orders, failure-position and callback-drain tests. Standalone state (31 cases)
+and protocol (140,157 cases) still pass unchanged expectations.
+
+`phase3-session-red-serial-stop.log` reproduces a **new draft** issuing an extra
+status query after two serial reads disagreed, with both compilers. Final source
+rejects immediately, and the same scripted USB test passes. The first bring-up
+log also records GCC rejecting a mixed signed/unsigned sysfs return expression;
+it was fixed before the corrected two-compiler behavioral red run. These are not
+compat baseline defects. The refactor-only log is retained separately.
+
+The extensive count is mostly deterministic parser/decoder input sweeps, not
+independent concurrency schedules. No real USB, kernfs, HID scheduling or firmware
+has been exercised. The session handler assumes the adapter's real sysfs active
+reader/HID/state lifetime; integrated probe tests separately validate its cleanup
+contract. Multiple RF waits and bounded USB timeouts can block a caller: future
+daemon work must run outside collection locks and the D-Bus dispatch thread, not
+as automatic mouse-activity polling.
+
+### Full Validation And Remaining Gates
+
+| Check | Result |
+| --- | --- |
+| Entry isolated suite | 184 passed |
+| Final isolated suite | **186 passed, zero skips**, no tracebacks/ignored destructor exceptions |
+| Original compat focused suite | **55 passed**, independently re-run |
+| Repeats | Ten runs of all eight GCC/Clang harness variants (80 unittest invocations); session cases alone total 1,314,300 invocations |
+| Kernel builds | All four modules build with `KCFLAGS='-Wall -Werror'` on current Clang/`LLVM=1` and LTS GCC configurations |
+| Quality checks | Project C/Python formatting, strict client/create-fake-device mypy, pylint, bytecode and whitespace pass |
+| Python API/settings inventory | All 276 physical profiles unchanged |
+| Generated metadata | All 276 candidate fixtures/AppStream reproducible; only Dock Pro gains the two additional empty session placeholders; README/udev checks pass |
+| Preservation audit | Direct/common drivers, legacy accessory commands, previous attributes/passive readers, interface matching/raw/resume and production Python APIs unchanged; baseline refs/v1 tag preserved |
+
+Built driver tree: `189b14350b3704c33c30f53e8d79f69f304bed43`, rebuilt at the
+final feature source against `7.2.10-1-cachyos` and `6.18.55-2-cachyos-lts`.
+The only current-kernel notice remains Clang 23.1.1 versus 23.1.3; LTS has no
+warnings. Module/log hashes and a 436-file tested source/script/fixture manifest
+are retained. Fake files cannot emulate session errors/validation or RF traffic.
+
+Phase 3 still needs Naga-specific scroll-v2/Smart Reel, DPI configuration and
+applicable lighting relay commands with equivalent fencing/regressions. Public
+dock transport metadata, daemon/client children, handover, persistence and input
+remapping are still absent. Physical protocol/rate/plate acceptance, packaging,
+installation and remote promotion remain separately gated. No packages/modules
+were installed/loaded, daemon restarted, hardware operated or implementation
+commits pushed.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-22/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase3-session-entry.json` | `2d89cf362afb5f9909bab65a16f49a19fdb1cd9b721cb5e669ba16a9b7cfc3bb` |
+| `phase3-session-refactor-tests.log` | `ddc92db972c0422044203a2342abb8096198f03e489c8778b3d0b79c98463c17` |
+| `phase3-session-red-serial-stop.log` | `950adb42d5908d928baa47349d95cd5512b0cb744274893a743b4be8ac2041b9` |
+| `phase3-session-tests.json` | `07f12c0dd48e4ef6af214c271a7a62a50a83266a1ce6ad1c0b9a45ad1643e386` |
+| `phase3-session-kernel-builds.json` | `dbf3072a24fb5d23b2e1310b33fcd393dd071a4d98830b6eed48f5882316ed2e` |
+| `phase3-session-quality.json` | `581a1a88cf70384ad801988537cbdf91d8e01f6da4d9f550bb51a08a2e543d50` |
+| `phase3-session-generation.json` | `92b0388545adb947495fa887ed30afedbe6d777d4fab10f75c5f300aa84a939c` |
+| `phase3-session-stress.json` | `5f25cb13b7946d2d2b9abcce58de8c434108d38c14cb83eb7b071833b03b4660` |
+| `phase3-session-profile-api.json` | `19399175d982ff460fd004d80f6d5807233c9c9d9b6e31b06d8ff9213b09cc69` |
+| `phase3-session-preserved-behavior.json` | `3e75cd4b22b0399fba5fb645b82bed3fa32d7d7b3427daa5193df2c6f5855464` |
+
 ## Outstanding Gates
 
-Remaining Phase 3 live identity/settings relay integration, public dock
+Remaining Phase 3 Naga-specific settings relay commands, public dock
 transport/identity APIs, dock driver support,
 control-panel changes, candidate packages, and every physical acceptance scenario
 are pending. Current kernel compilation is not validation of the still-unwritten

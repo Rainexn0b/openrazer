@@ -5,8 +5,9 @@ accessory probe/sysfs/HID lifetime subset is implemented and validated at
 `0c9f4a73`; the standalone protocol core and its sanitized harness are validated at
 `a71c4a61`. Shared state was validated through `460d54db`; probe/raw/teardown
 attachment and passive cached sysfs notifications are validated at `9d251dd7`.
-Live query/settings identity fencing remains pending. No kernel modules were
-loaded and no physical acceptance is implied.
+On-demand verified identity/polling sessions are validated at `b805b276` after the
+separate lock-only refactor `dc8f43f4`. Other relay commands and physical firmware
+acceptance remain pending. No kernel modules were loaded.
 
 ## Source-Derived Harness
 
@@ -90,12 +91,12 @@ Unknown poll encodings fail instead of becoming 500 Hz, and a successful ACK
 without the requested same-family readback does not count as applied success.
 Each compiler passes 140,157 cases; ten repeated GCC/Clang runs pass as well.
 
-The command-exchange helpers still have no live callers. Slot inventory and serial syntax are not live model
-authorization, and a decoded DPI event does not prove the mouse model or link.
-The attached state core uses the notification decoder. Live query/settings
-identity fencing and actual firmware framing remain pending. Continue to exercise
-the integrated accessory lifetime harness and direct-device suite when command
-helpers are connected, preserving dock lighting and default input forwarding.
+Slot inventory/serial syntax alone is not live model authorization, and a DPI
+event does not prove a mouse identity. The command core is now used only by
+explicit on-demand sysfs sessions, with repeated live slot/serial verification
+and per-exchange host route fences. Physical framing acceptance and the other
+Naga relay commands remain pending. Continue to exercise integrated lifetime and
+direct-device tests whenever another command is connected.
 
 ## Internal Shared-State Harness
 
@@ -131,7 +132,7 @@ callback and resume handler now compile together with the **whole real state
 core** and bounded decoders. Kernel ref/work/device primitives are shared with
 the standalone state harness; the state implementation is not stubbed out.
 
-Each compiler passes 1,812 accessory scenarios. This includes all old PID and
+Each compiler now passes 1,822 accessory scenarios. This includes all old PID and
 attribute-prefix cases, new shared-state/bind/open failures, both source/control
 probe and detach orders, physical-parent isolation, resume invalidation and
 descriptor-role checks. A descriptor scenario sweeps 12,288 combinations plus
@@ -144,7 +145,31 @@ gates before draining each one, retain private/shared memory and HID pins for
 the required lifetime, and leave other owners usable. Named in-memory source
 mutations (omitted source unbind, bypassed source gate) fail both compiler
 variants; those are harness-sensitivity evidence, not baseline defects or edits
-to accepted source. Ten repeated runs of all three sanitized harnesses pass.
+to accepted source. The current repeat checkpoint includes this harness and all
+three other sanitized harnesses described here.
+
+## Verified Session Harness
+
+`daemon/tests/test_dock_session.py` compiles all three real protocol/state/session
+cores, real common USB/CRC/report builders and the actual identity/polling sysfs
+handlers. USB scripts assert exact commands, transactions, slot selector and
+31 ms wait while the single physical command mutex is held. No permissive I/O
+stub can satisfy an unexpected exchange. Each compiler passes 65,715 cases,
+mostly exhaustive 16-bit rate parsing plus protocol/session scenarios.
+
+Coverage includes strict versioned write parsing, agreeing serials around live
+slot observations, only slot-1 Naga authorization, all six rates, legal plain
+fallback, exact readback, errors at every session stage, preserved output on
+failure, no rewrite after an unconfirmed ACK, and no I/O for a stale/mismatched
+target. Route retirement at every write-session exchange boundary must stop the
+next command and preserve newer down/replacement observations. A pthread barrier
+proves a queued read captures its generation before waiting on the command mutex.
+Readiness/no-source/link-down/no-identity checks fail without a mouse query.
+
+The retained draft red run reproduces an extra query after the two serials
+disagreed; final source stops immediately. Ten repeated runs of all eight
+compiler/harness variants pass. Host-side checks and fake readback do not prove
+firmware-atomic serial routing, effective 8 kHz input or physical acceptance.
 
 ## Known Baseline Defects And Landing Policy
 
