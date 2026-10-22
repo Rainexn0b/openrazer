@@ -44,6 +44,23 @@ inconsistent, or unknown-version data. A daemon restart invalidates generations
 and all old clients. Never use a generation as authorization across bus owners.
 Expose metadata via a client property/capability rather than display-name tests.
 
+The candidate client now supplies `transport_info` and `has('transport_info')`,
+enabled only by explicit introspection of `getTransportInfo`. Construction does
+not call that method; property reads are uncached and validate the object serial
+and existing physical `getVidPid` values. Version 1 has exactly the fields above.
+Missing/extra keys, wrong variant widths (including signed integers), coerced
+strings/booleans, zero/out-of-range generations, inconsistent route tuples, and
+unknown schemas fail closed. Results contain native Python values. Old proxies
+stay bound to their unique bus owner; a replacement owner with identical metadata
+still requires a fresh client, as exercised on an activation-free private bus.
+
+This checkpoint implements the selected encoder and client parser, **not
+production advertisement**. No physical device profile exports `getTransportInfo`
+yet; all existing production clients see the additive capability as false and
+the property raises `NotImplementedError`. The test-only service is not a device
+profile or evidence of hardware support. Mode/remapping flags describe the
+selected policy, not permission to bypass future route/capture acceptance gates.
+
 Use existing `getSupportedPollRates`/`supported_poll_rates` for supported choices.
 The baseline direct Naga profiles validate their fixed rate set but do not yet
 export that optional endpoint: client access currently raises
@@ -212,12 +229,64 @@ Likewise, `mouse_reported_dpi` remains the last unsolicited announcement, not a
 replacement for current `mouse_dpi` or permission to overwrite pending profile
 intent; a host setter does not fabricate an unsolicited event.
 
+## Explicit Daemon Session Boundary
+
+`daemon/openrazer_daemon/misc/dock_transport.py` implements on-demand access to
+the versioned kernel files. It has no automatic production caller, discovery
+loop, D-Bus object, retry timer or persistence callback. A `DockControl` needs an
+exact registered physical parent record, a matching control-interface path and a
+bookkeeping predicate that checks that exact record. This is not a heuristic for
+discovering a dock from saved PID, serial, display name or an arbitrary path.
+
+On the first explicit operation, the real sysfs adapter pins the control directory
+and verifies its `device_serial` against the registered physical dock before
+opening any mouse file. Subsequent fixed attributes are opened relative to that
+directory descriptor, not by re-resolving its pathname, and symlink attributes
+are rejected. This prevents a reused path (even with the same serial text) from
+redirecting an old session to a replacement. Failed initial verification releases
+the pin. Closing the control drains operations then releases its descriptor,
+without a cleanup-time serial/mouse query. This is host lifetime anchoring, not a
+firmware-atomic guarantee about RF identity between mouse messages.
+
+Explicit discovery requires passive link-up, a canonical verified kernel identity
+and passive link-up again. A bound `DockMouseSession` retains an immutable target
+and a separate exact-child lifetime predicate. Parent/child guards run before and
+after I/O and again after acquiring the parent's operation gate; kernel instance,
+generation and serial must all match a read's returned tuple. A replacement read
+cannot silently rebind an old child. Writes validate the complete native integer
+vector before a single unbuffered write using the original target header. There
+is no userspace rewrite/retry or extra post-write readback: the kernel enforces
+non-lighting readback, and lighting remains ACK-only.
+
+Only `DockDisconnectedError`, created from validated passive `0\n`, represents a
+confirmed link-down. Empty/malformed data and raw sysfs errors (even a raw errno
+whose number is `ENOTCONN`) remain unavailable/unknown; consumers must not remove
+a child based on the errno number alone. A write/close error can still follow a
+physical change and must never become persistable success. The adapter does not
+mutate requested profile intent or observed settings caches.
+
+`retire()` is I/O-free and can fence work while collection bookkeeping is locked;
+`close()` retires and drains operations **outside** collection locks. All sysfs
+operations must run on owned workers, outside both the collection lock and D-Bus
+dispatch thread. Caller predicates must perform bookkeeping only. The future
+discovery/publication adapter must enforce these obligations, identity rechecks,
+serial claims, quarantine and cancellation before any production caller is added.
+Constructing/binding/retiring/closing sessions does not query a mouse or change
+mode. No receiver monitor, pairing or scanning is inherited.
+
+The unversioned passive `mouse_reported_dpi` file is deliberately not consumed by
+this adapter as an identity-bound current-DPI observation. Notification integration
+and pending-intent policy remain separate work; it cannot authorize a child or
+override an application's pending DPI request.
+
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not
 by themselves implement any phase. Phase 2's internal direct-device lifecycle
-foundation is now complete; the public dock API and its Phase 4/5 consumers remain
-unimplemented. Type and lifecycle tests must accompany that future API.
+foundation is complete. Phase 4's explicit session boundary and strict metadata
+encoder/client parsing are implemented, but production discovery, public endpoint
+advertisement, handover, persistence and Phase 5 consumers remain unimplemented.
+Type and lifecycle tests must accompany those integrations.
 No additional mouse profiles, pairing GUI, automatic scans, remote pins, package
 versions, or existing tags are changed by this decision.
 

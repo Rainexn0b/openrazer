@@ -1,6 +1,6 @@
 # Local Dock/8 kHz Validation Record
 
-Started: 2026-10-20. Status: Phases 0–3 complete locally in source/software; Phase 4 next. This is not a
+Started: 2026-10-20. Status: Phases 0–3 complete locally in source/software; Phase 4 in progress. This is not a
 hardware acceptance or remote-upgrade approval record.
 
 ## Source And Worktree Preservation
@@ -1226,9 +1226,124 @@ Artifacts under
 | `phase3-settings-profile-api.json` | `1c0da036c93181887e4f5824077d0df1eb6ff9e75a3c2a92490770d47ff09a51` |
 | `phase3-settings-preserved-behavior.json` | `1159f25c78160efcc31554a4a7ca334e92d66e10047a32f556c22990648b09f2` |
 
+## Phase 4 Explicit Transport Boundary And Client Metadata
+
+Date: 2026-10-22. Status: **first Phase 4 boundary checkpoint only**, not the
+Phase 4 lifecycle/publication exit. Tested source:
+`c69993bb24b3079ceaa17ea454cecbe7a86d24f0`, after entry
+`965eb3d161a02099f3e8df937c112288a5f16055`. The explicit daemon session adapter is
+`21dc9b54`; metadata encoding and the additive client property are `eb09580d`.
+Physical directory pinning/verification is a separate failure-path fix at
+`c69993bb`. None changes existing physical profiles or the discovery/collection
+lifecycle. These are new functionality, not behavior-preserving refactors.
+
+### Implemented Boundary
+
+- `misc/dock_transport.py` requires an exact registered physical parent, matching
+  control-interface path and lifetime predicate. Explicit discovery requires
+  passive link-up, a canonical verified identity and passive link-up again.
+  Binding retains the kernel instance/generation/serial and a separate exact-child
+  guard. It neither discovers parents heuristically nor publishes children.
+- The real sysfs adapter lazily pins the control directory and verifies its
+  physical dock serial before the first mouse-file access. Attributes are opened
+  relative to that descriptor, with symlinks rejected. Pathname reuse cannot
+  redirect the session, even if the replacement presents the same serial text.
+  Failed serial verification releases the pin before any relay access; control
+  close drains operations and releases the pin without further queries.
+- Every sysfs operation is guarded before/after I/O and after waiting for the
+  per-parent operation gate. Returned tuples must match the bound kernel target;
+  replacements are not silently adopted. Full native setting vectors are checked
+  before a single unbuffered write. Short/uncertain writes and close errors never
+  trigger retry, rewrite or rollback. Kernel handlers retain exact non-lighting
+  readback; lighting still confirms ACK/identity only, not visual state.
+- Only validated passive `0\n` yields `DockDisconnectedError`. Raw errors,
+  malformed/empty responses and unknown state stay unavailable, even if a raw
+  error's number happens to be `ENOTCONN`. No failure becomes a fabricated zero
+  setting or permission to remove an unrelated child.
+- Separate I/O-free `retire()` and draining `close()` prepare for worker
+  cancellation. Callers must release the collection lock before draining.
+  All sysfs calls/drains must run
+  outside collection locks and the D-Bus dispatch thread; the future lifecycle
+  adapter must enforce that scheduling. The boundary has no timers, background
+  monitor, implicit restore, persistence or mode writes. Unversioned announced
+  DPI is not treated as an identity-bound current setting.
+- `misc/transport.py` encodes the selected registered route with explicit D-Bus
+  variant widths. The client adds an introspection-gated, uncached
+  `transport_info` property with strict field/type/range/route validation and
+  native results. Physical `00A4` remains distinct from logical `00E8`;
+  dock mode control/remapping flags remain false. Old daemons remain unsupported,
+  without model-name/PID guesses or metadata calls during client construction.
+
+**No production caller or advertisement is wired yet.** All 276 profile
+endpoint/settings inventories remain identical, including the absence of
+`getTransportInfo` and direct Naga supported-poll-rate advertisement. The client
+has one intentional additive false capability key with existing endpoints; this
+does not change their D-Bus APIs or enable dock settings/remapping. The private
+test service is not registered as a hardware profile.
+
+### Tests And Preservation
+
+The 32 added tests cover canonical bounded parsing, all setting shapes and stage
+indices, typed metadata, exact parent ownership, immutable binding, every adapter
+I/O retirement boundary, stale kernel tuples, short writes and close errors.
+Barrier-driven tests prove retirement drains an in-flight read and rejects a
+writer already waiting at the I/O gate, without holding the collection lock
+across I/O. Temporary regular files exercise the real bounded reader/unbuffered
+writer, physical parent validation and inode anchoring across pathname replacement;
+scripted files do not pretend to emulate actual kernel RF semantics.
+
+Real variant marshalling preserves `u/q/y/t/b` widths. A dedicated activation-free
+private-bus fixture exercises the actual client introspection and `a{sv}` response.
+An old client cannot follow a replacement unique bus owner, even when serial and
+generation metadata are identical; a fresh client succeeds. No test connects to
+the desktop/system bus, host udev, physical HID or a production daemon.
+
+| Check | Result |
+| --- | --- |
+| Entry / final isolated suite | 188 before work; 218 at the initial boundary; **220 passed, zero skips** after pinning, no ignored exceptions/tracebacks |
+| Original compat focused suite | **55 passed** independently |
+| New boundary/client repeats | 25 complete final runs of 32 tests, **800 unittest invocations**, all pass; initial 30-test evidence retained separately |
+| Quality | Project C/Python formatting, strict client/create-fake-device typing (14 files), pylint, bytecode and whitespace pass |
+| Production API/profile preservation | All 276 endpoint/settings inventories identical; no profile advertises transport metadata |
+| Source preservation | Discovery, collection, lifecycle, all hardware profiles, D-Bus service implementations, driver, packaging and generated metadata unchanged |
+| Strict driver builds | Prior Phase 3 build evidence retained for the identical driver tree; no new kernel build claimed for this Python-only checkpoint |
+
+Named in-memory mutations removing the returned-target fence, accepting
+coercible numeric metadata, or re-opening the control path on each operation
+fail their targeted tests. No working source file is
+modified by those experiments. An initial mutation-runner restoration mistake
+was instrumentation-only and is recorded separately; it is not an accepted-source
+test failure or a compat defect. Accepted source matches the 446-file tested
+manifest. The unchanged driver tree is `026ff958541880a26ca9a118c0147faa8d7d2cf2`;
+its previous strict current/LTS build artifacts remain applicable.
+
+**Next:** worker-owned discovery/publication, exact-serial receiver handover,
+parent/child teardown, unsupported mode endpoint semantics, notification handling
+and requested-versus-observed persistence. Phase 4 remains open. No validation
+action is needed from the user yet; connected hardware was not queried or changed.
+No candidate installation, module load, production daemon restart, pairing/scan,
+implementation push or baseline promotion occurred. Compat/v1 remain `26b0eeb5`;
+Naga Control and package pins/manifests are untouched.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-22/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-boundary-entry.json` | `8c639dbbe0350cf9db90aa1e6fcb1aa02183213943f7d323295b9793a76435ae` |
+| `phase4-boundary-tests.json` | `7143f3ab7e170820292f5dd00d627172dd9b097a649347c9dedd67f464ab64c9` |
+| `phase4-boundary-final-tests.json` | `6a1c8df0c9753fae7b73a0522c98a38904509a0e0bbbad584575dcecb1f17852` |
+| `phase4-boundary-final-stress.json` | `622cd2bd8187f3643bbd8cbd5c680d837a27723200bd589d779fc1434984abe7` |
+| `phase4-boundary-final-quality.json` | `a766d8c23b3fec5d5350c8235b389d7afe3238e8751b1fd8e52974e76c8461a1` |
+| `phase4-boundary-final-preservation.json` | `7727e6bda871b7ade949f8c34677e3838a6df6847d9037dd388d9b40133070fc` |
+| `phase4-boundary-final-mutation-target-fence.log` | `bc3220ed6900063101fe54dfb782b6a662c98397787234e87b167fd92db98df7` |
+| `phase4-boundary-final-mutation-numeric-coercion.log` | `eb659154795323a6fa6441e0cfbfcd4d63dac927adbd1a45c9969fecd5bba0e9` |
+| `phase4-boundary-final-mutation-reopen-root.log` | `49e6ce71da15b5c7682f5ecc5d26d0fa7f622179e191df9e72953c164ebb7d5a` |
+| `phase4-boundary-mutation-runner-draft.log` | `4f5346799c8eae571a238adeb3010f0d5122be60af5eb757b6be04b31447bfd1` |
+
 ## Outstanding Gates
 
-Public dock transport/identity APIs, daemon dock-child discovery/lifecycle,
+Production transport API advertisement, daemon dock-child discovery/lifecycle,
 control-panel changes, candidate packages, and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers
 or physical firmware behavior. The package recipes' original 55-test manifests and Naga

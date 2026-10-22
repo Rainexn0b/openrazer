@@ -1,13 +1,13 @@
 # Naga V3 Pro Dock And 8 kHz Implementation Plan
 
 Created: 2026-10-20. Last updated: 2026-10-22.
-Status: Phases 0–3 complete locally in source/software; Phase 4 is next.
+Status: Phases 0–3 complete locally in source/software; Phase 4 in progress.
 Implementation was requested after this plan was created. Installation/hardware
 operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 188 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 220 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -17,11 +17,15 @@ All ten GCC/Clang ASan/UBSan variants pass ten repeated runs. Shared state is
 attached to probe/raw/teardown; verified polling, scroll, DPI and lighting relay
 are available in candidate kernel sysfs only. Lighting confirms ACK/identity,
 not visual effect readback; no hardware acceptance is claimed.
-The current C source builds all four modules against both available kernel/header configurations;
+The unchanged C tree retains strict builds of all four modules against both available kernel/header configurations;
 276 physical profile API/settings inventories match the Phase 2 entry checkpoint,
 and generated fixtures/AppStream remain byte-for-byte reproducible. Only the Dock
 Pro fixture intentionally gains the passive and verified-session files; other
-fixtures and Python capabilities remain unchanged. These are source/software
+fixtures and production endpoint inventories remain unchanged. Phase 4 now has an
+explicit guarded daemon adapter and a strict, introspection-gated `transport_info`
+client property. Its capability remains false with all existing production
+profiles; none advertises the metadata endpoint. The 32 new boundary/client tests
+pass 25 repeated runs. These are source/software
 results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
 compiler-version notice are retained in the validation record.
@@ -240,7 +244,7 @@ both intended GCC/Clang kernel configurations; no modules have been loaded yet.
 Phase 3's source/software exit is complete at `516a1ed9`; physical acceptance is
 not. Shared transaction/target parser refactors `7b521919` and `21d1aa94` precede
 the settings functionality. All direct regressions and pre-existing Python API
-inventories remain preserved. Phase 4 daemon/client integration is next; Naga
+inventories remain preserved. Phase 4 daemon/client integration is in progress; Naga
 Control, remapping/captures, immutable local packages and coordinated hardware
 tests remain pending. Do not install/load or promote based on this checkpoint.
 Host cache checks are not USB leases or firmware-atomic identity, and an ACK is
@@ -251,12 +255,22 @@ not a visual or effective-frequency measurement.
 - [ ] Register a docked Naga only after stable, recognized slot-1 PID `00E8`
   and a valid mouse serial; unknown/offline/empty slots must not become children.
   Other slots remain inventory-only until their routing is characterized.
+  - [x] Explicit canonical kernel-session adapter with exact registered-parent
+    guards and kernel serial/token binding (`21dc9b54`); no automatic caller yet.
+    Physical directory pinning/initial dock-serial verification is a separate
+    failure-path fix at `c69993bb`, including pathname-reuse regressions.
+  - [ ] Connect worker-owned discovery, child publication and parent/child teardown.
 - [ ] Export explicit dock/child identity metadata and transport capabilities,
   preserving existing `getVidPid` semantics rather than disguising the dock as USB `00E8`.
+  - [x] Selected metadata encoder, strict native client parser/property and
+    private-bus owner-change tests (`eb09580d`). Production advertisement remains
+    deferred; this does not enable any dock capability or change direct polling.
 - [ ] Fence identity changes and serialize exact-serial receiver handover. Do not
   remove another mouse, create duplicate D-Bus objects, or register stale children.
 - [ ] Treat temporary I/O failures as unknown, not confirmed disconnection;
   propagate that distinction through kernel and daemon rather than masking errors as zero.
+  The explicit adapter preserves raw errors and distinguishes a validated passive
+  link-down; collection/lifecycle propagation remains to be implemented.
 - [ ] Preserve requested settings through unavailable restores; update observed
   polling from hardware and confirm writes before saving success. Handle DPI reports
   without unnecessary RF traffic or overwriting explicitly pending application intent.
@@ -268,6 +282,12 @@ not a visual or effective-frequency measurement.
 
 **Exit:** isolated fake D-Bus/client tests prove discovery, replacement,
 handover, mode semantics, failed writes, persistence, and clean shutdown.
+
+Current Phase 4 checkpoint is the explicit transport boundary only, not that exit.
+The adapter requires worker dispatch outside collection locks and the D-Bus
+thread; no production caller has been wired yet. It does not publish children,
+handover a receiver, restore/persist settings, consume unversioned announced DPI,
+or advertise new server methods. Existing profiles retain their exact APIs.
 
 ### Phase 5: Naga Control Settings And Polling
 
