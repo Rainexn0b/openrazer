@@ -217,6 +217,9 @@ their own regressions; they are not presented as behavior-preserving refactors.
   lighting and default input forwarding; verify interface ownership/capabilities.
 - [ ] Implement the Naga V3 scroll protocol v2, Smart Reel payload, 50,000-DPI handling,
   and the applicable logo/wheel/thumb-grid relay commands for the V3 mouse.
+  Candidate setting-vector contracts and source-derived wire/failure tests now
+  cover these operations through the shared session runner. Final whole-suite,
+  strict-build and metadata validation is pending; hardware is not accepted.
 - [x] Add live-slot polling configuration and verified reads, with plain-command
   fallback only when explicitly unsupported. Never silently replace a requested
   unsupported/malformed rate with a default such as 500 Hz.

@@ -2533,6 +2533,76 @@ static ssize_t razer_attr_write_mouse_poll_rate(struct device *dev, struct devic
 static DEVICE_ATTR(mouse_identity,                         0440, razer_attr_read_mouse_identity,                NULL);
 static DEVICE_ATTR(mouse_poll_rate,                        0660, razer_attr_read_mouse_poll_rate,               razer_attr_write_mouse_poll_rate);
 
+static int razer_accessory_setting_kind(struct device_attribute *attr)
+{
+    static const char * const names[] = {
+        "mouse_dpi", "mouse_dpi_stages", "mouse_scroll_mode", "mouse_scroll_acceleration", "mouse_scroll_smart_reel",
+        "mouse_matrix_brightness", "mouse_scroll_led_brightness", "mouse_logo_led_brightness", "mouse_lighting"
+    };
+    unsigned int i;
+
+    if (attr && attr->attr.name)
+        for (i = 0; i < ARRAY_SIZE(names); ++i)
+            if (!strcmp(attr->attr.name, names[i]))
+                return i;
+    return -EINVAL;
+}
+
+static ssize_t razer_attr_read_mouse_setting(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_accessory_device *device = dev_get_drvdata(dev);
+    struct razer_dock_snapshot identity;
+    struct razer_dock_setting_value value;
+    ssize_t count;
+    unsigned int i;
+    int kind = razer_accessory_setting_kind(attr);
+    int err = razer_accessory_dock_ready(device);
+
+    if (kind < 0)
+        return kind;
+    if (err)
+        return err;
+    err = razer_dock_session_get_setting(device->hdev, &device->lock, device->dock, kind, &identity, &value);
+    if (err)
+        return err;
+    count = sysfs_emit(buf, "1:%llu:%llu:1:00e8:%s",
+                       (unsigned long long)identity.token.instance,
+                       (unsigned long long)identity.token.generation, identity.serial);
+    for (i = 0; i < value.count; ++i)
+        count += sysfs_emit_at(buf, count, ":%u", value.items[i]);
+    count += sysfs_emit_at(buf, count, "\n");
+    return count;
+}
+
+static ssize_t razer_attr_write_mouse_setting(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+    struct razer_accessory_device *device = dev_get_drvdata(dev);
+    struct razer_dock_setting_target target;
+    int kind = razer_accessory_setting_kind(attr);
+    int err;
+
+    if (kind < 0)
+        return kind;
+    err = razer_dock_parse_setting_target(kind, buf, count, &target);
+    if (!err)
+        err = razer_accessory_dock_ready(device);
+    if (!err)
+        err = razer_dock_session_set_setting(device->hdev, &device->lock, device->dock, &target);
+    if (err)
+        return err;
+    return count;
+}
+
+static DEVICE_ATTR(mouse_dpi,                              0660, razer_attr_read_mouse_setting,                 razer_attr_write_mouse_setting);
+static DEVICE_ATTR(mouse_dpi_stages,                       0660, razer_attr_read_mouse_setting,                 razer_attr_write_mouse_setting);
+static DEVICE_ATTR(mouse_scroll_mode,                      0660, razer_attr_read_mouse_setting,                 razer_attr_write_mouse_setting);
+static DEVICE_ATTR(mouse_scroll_acceleration,              0660, razer_attr_read_mouse_setting,                 razer_attr_write_mouse_setting);
+static DEVICE_ATTR(mouse_scroll_smart_reel,                0660, razer_attr_read_mouse_setting,                 razer_attr_write_mouse_setting);
+static DEVICE_ATTR(mouse_matrix_brightness,                0660, razer_attr_read_mouse_setting,                 razer_attr_write_mouse_setting);
+static DEVICE_ATTR(mouse_scroll_led_brightness,            0660, razer_attr_read_mouse_setting,                 razer_attr_write_mouse_setting);
+static DEVICE_ATTR(mouse_logo_led_brightness,              0660, razer_attr_read_mouse_setting,                 razer_attr_write_mouse_setting);
+static DEVICE_ATTR(mouse_lighting,                        0220, NULL,                                          razer_attr_write_mouse_setting);
+
 static void razer_accessory_dock_notify(struct hid_device *hdev, const struct razer_dock_snapshot *snapshot, unsigned int changes)
 {
     if (changes & RAZER_DOCK_CHANGE_LINK)
@@ -2923,6 +2993,15 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_reported_dpi);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_identity);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_poll_rate);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_dpi);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_dpi_stages);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_scroll_mode);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_scroll_acceleration);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_scroll_smart_reel);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_matrix_brightness);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_scroll_led_brightness);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_logo_led_brightness);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_lighting);
             err = razer_dock_state_bind(dev->dock, hdev, razer_accessory_dock_notify);
             if (err)
                 goto exit_remove;

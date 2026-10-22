@@ -279,3 +279,98 @@ int razer_dock_session_set_poll(struct hid_device *hdev, struct mutex *lock, str
     rate = target->rate;
     return razer_dock_session_run(hdev, lock, state, &target->token, target->serial, razer_dock_session_write_poll, &rate, NULL);
 }
+
+int razer_dock_parse_setting_target(enum razer_dock_setting_kind kind, const char *buf, size_t count, struct razer_dock_setting_target *target)
+{
+    struct razer_dock_setting_target decoded = { .kind = kind };
+    char text[RAZER_DOCK_SETTING_TEXT_MAX], *cursor = text, *parts[6], *part;
+    unsigned int i;
+    int err;
+
+    if (!buf || !target || !count || count >= sizeof(text) || memchr(buf, '\0', count))
+        return -EINVAL;
+    memcpy(text, buf, count);
+    if (text[count - 1] == '\n')
+        --count;
+    text[count] = '\0';
+    for (i = 0; i < ARRAY_SIZE(parts); ++i) {
+        parts[i] = strsep(&cursor, ":");
+        if (!parts[i])
+            return -EINVAL;
+    }
+    if (!cursor)
+        return -EINVAL;
+    err = razer_dock_parse_header(parts, &decoded.token);
+    if (!err)
+        err = razer_dock_parse_target_serial(parts[5], decoded.serial);
+    if (err)
+        return err;
+    while ((part = strsep(&cursor, ":"))) {
+        u64 number = 0;
+
+        if (decoded.value.count == ARRAY_SIZE(decoded.value.items))
+            return -EINVAL;
+        if (strcmp(part, "0")) {
+            err = razer_dock_parse_number(part, &number);
+            if (err)
+                return err;
+        }
+        if (number > 65535)
+            return -ERANGE;
+        decoded.value.items[decoded.value.count++] = number;
+    }
+    err = razer_dock_setting_validate(kind, &decoded.value);
+    if (err)
+        return err;
+    *target = decoded;
+    return 0;
+}
+
+struct razer_dock_setting_action {
+    enum razer_dock_setting_kind kind;
+    struct razer_dock_setting_value value;
+};
+
+static int razer_dock_session_read_setting(struct hid_device *hdev, const struct razer_dock_guard *guard, void *context)
+{
+    struct razer_dock_setting_action *action = context;
+
+    return razer_dock_setting_get_locked(hdev, guard, action->kind, &action->value);
+}
+
+static int razer_dock_session_write_setting(struct hid_device *hdev, const struct razer_dock_guard *guard, void *context)
+{
+    struct razer_dock_setting_action *action = context;
+
+    return razer_dock_setting_set_locked(hdev, guard, action->kind, &action->value);
+}
+
+int razer_dock_session_get_setting(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, enum razer_dock_setting_kind kind, struct razer_dock_snapshot *identity, struct razer_dock_setting_value *value)
+{
+    struct razer_dock_setting_action action = { .kind = kind };
+    int err;
+
+    if (!hdev || !lock || !state || !identity || !value || (unsigned int)kind > RAZER_DOCK_LIGHTING)
+        return -EINVAL;
+    if (kind == RAZER_DOCK_LIGHTING)
+        return -EOPNOTSUPP;
+    err = razer_dock_session_run(hdev, lock, state, NULL, NULL, razer_dock_session_read_setting, &action, identity);
+    if (!err)
+        *value = action.value;
+    return err;
+}
+
+int razer_dock_session_set_setting(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, const struct razer_dock_setting_target *target)
+{
+    struct razer_dock_setting_action action;
+    int err;
+
+    if (!hdev || !lock || !state || !target || !target->serial[0] || !memchr(target->serial, '\0', sizeof(target->serial)))
+        return -EINVAL;
+    err = razer_dock_setting_validate(target->kind, &target->value);
+    if (err)
+        return err;
+    action.kind = target->kind;
+    action.value = target->value;
+    return razer_dock_session_run(hdev, lock, state, &target->token, target->serial, razer_dock_session_write_setting, &action, NULL);
+}

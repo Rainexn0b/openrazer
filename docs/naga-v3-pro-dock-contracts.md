@@ -158,6 +158,60 @@ daemon callers must run them outside collection locks/the D-Bus dispatch thread,
 not as automatic activity polling. Fake files are empty placeholders and do not
 implement the kernel's validation, errors, session timing or write semantics.
 
+## Naga Settings Vectors
+
+The same versioned serial/instance/generation header also protects these
+candidate control-interface attributes. Each read returns that header plus its
+colon-separated values; each write must provide the whole header and value vector.
+Values use canonical unsigned decimal, including a single `0` where allowed.
+No old binary DPI payload or unguarded scalar write is accepted on these files.
+
+| File | Mode | Values after the serial |
+| --- | --- | --- |
+| `mouse_dpi` | `0660` | `x:y`, each `100..50000` |
+| `mouse_dpi_stages` | `0660` | `active:count:x0:y0:...`, count `1..5`, active `1..count`, exactly count pairs, each `100..50000` |
+| `mouse_scroll_mode` | `0660` | `0`, `1` or `2` (protocol v2 only) |
+| `mouse_scroll_acceleration` | `0660` | `0` or `1` |
+| `mouse_scroll_smart_reel` | `0660` | `0` or `1`; setter uses the Naga V3's 80-byte argument block |
+| `mouse_matrix_brightness` | `0660` | Thumb-grid brightness `0..255` |
+| `mouse_scroll_led_brightness` | `0660` | Wheel brightness `0..255` |
+| `mouse_logo_led_brightness` | `0660` | Logo brightness `0..255` |
+| `mouse_lighting` | `0220` | Write-only lighting vector below |
+
+All non-lighting writes require exact bounded readback and post-operation identity
+verification before success. Invalid DPI/stages, trailing values, invalid stage
+indices and brightness/colour wraparound are rejected, never clamped or truncated.
+Every operation uses the shared session runner, with no protocol-v1 or other-model
+fallback. Existing direct-device sysfs formats/behaviour are unchanged.
+
+Lighting values start with `zone:effect`. Zones are `0` thumb-grid, `1` wheel,
+`2` logo, and `3` the existing one-row/three-column custom frame. Effects are:
+
+| Effect | Remaining values | Allowed zones |
+| --- | --- | --- |
+| `0` none, `2` spectrum, `3` random breath | none | `0..2` |
+| `1` static, `4` single breath | `r:g:b` | `0..2` |
+| `5` dual breath | `r0:g0:b0:r1:g1:b1` | `0..2` |
+| `6` reactive | `speed:r:g:b`, speed `1..4` | `0..2` |
+| `7` wave | direction `1` or `2` | wheel/logo only |
+| `8` activate custom | none | `3` only |
+| `9` custom frame patch | `start:end:RGB...`, columns `0..2`, exactly three colour bytes per selected column | `3` only |
+
+Every colour is `0..255`. The full vector is validated before the first command.
+Thumb-grid static uses the compat mode-switch then Trinity static sequence;
+thumb-grid breath/reactive use `BACKLIGHT_LED`. There are no arbitrary command,
+LED-ID, row, packet-length or mouse-model fields for callers to override.
+
+**Lighting success is ACK/identity confirmation only**, not readback of visual
+state: the selected protocol exposes no validated effect/colour getter here.
+A failure after the first report may leave a partial visual change; there is no
+automatic rollback/retry or claim of persisted observed effect. Future consumers
+must distinguish requested effect intent from hardware-observed state and wait
+for physical visual acceptance. Brightness has a separate actual readback path.
+Likewise, `mouse_reported_dpi` remains the last unsolicited announcement, not a
+replacement for current `mouse_dpi` or permission to overwrite pending profile
+intent; a host setter does not fabricate an unsolicited event.
+
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not

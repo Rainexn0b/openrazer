@@ -26,7 +26,11 @@ typedef unsigned long ulong;
 #define USB_DIR_IN 0x80
 #define USB_CTRL_SET_TIMEOUT 5000
 #define sysfs_emit(buf, ...) snprintf(buf, 256, __VA_ARGS__)
-struct device_attribute { int unused; };
+#define sysfs_emit_at(buf, at, ...) snprintf((buf) + (at), 256 - (at), __VA_ARGS__)
+static int clamp(int value, int low, int high) { return value < low ? low : value > high ? high : value; }
+#define printk(...) ((void)0)
+#define KERN_ALERT ""
+struct device_attribute { struct { const char *name; } attr; };
 static void *dev_get_drvdata(struct device *dev) { return dev->driver_data; }
 static _Thread_local bool held;
 static struct mutex *physical_lock;
@@ -36,7 +40,7 @@ static void lock_leaving(struct mutex *lock) { if (lock == physical_lock) { asse
 
 IO = r"""
 struct step {
-    u8 transaction, command, size, args[80];
+    u8 transaction, command, size, args[80], command_class;
     struct razer_report response;
     int send_error, recv_error;
 };
@@ -59,7 +63,7 @@ static int usb_control_msg_send(struct usb_device *usb, int endpoint, int reques
     assert(endpoint == 0 && request == 9 && type == 0x21 && value == 0x300 && index == 0 && size == 90 && timeout == 5000 && flags == 0);
     assert(cursor < queued);
     const struct razer_report *wire = data; struct step *next = &steps[cursor];
-    assert(wire->transaction_id.id == next->transaction && wire->command_class == 0 && wire->command_id.id == next->command);
+    assert(wire->transaction_id.id == next->transaction && wire->command_class == next->command_class && wire->command_id.id == next->command);
     assert(wire->data_size == next->size && wire->crc == checksum(wire));
     assert(memcmp(wire->arguments, next->args, sizeof(next->args)) == 0);
     ++sends;
@@ -422,6 +426,7 @@ int main(int argc, char **argv)
 {
     const struct rlimit no_core = {0, 0}; assert(setrlimit(RLIMIT_CORE, &no_core) == 0); assert(argc == 2);
     registry_mutex = &razer_dock_states_lock; after_mutex_lock = lock_entered; before_mutex_unlock = lock_leaving;
+    (void)razer_attr_read_mouse_setting; (void)razer_attr_write_mouse_setting;
     if (!strcmp(argv[1], "parser")) test_parser();
     else if (!strcmp(argv[1], "success")) test_success();
     else if (!strcmp(argv[1], "failures")) test_failures();
@@ -436,25 +441,36 @@ int main(int argc, char **argv)
 
 
 class DockSessionTest(unittest.TestCase):
+    harness = HARNESS
+    suites = ('parser', 'success', 'failures', 'fences', 'queued')
+
     def run_harness(self, compiler_name):
         compiler = shutil.which(compiler_name)
         if compiler is None:
             self.skipTest(compiler_name + ' is required for dock session regressions')
         driver = Path(__file__).resolve().parents[2] / 'driver'
         common = (driver / 'razercommon.h').read_text()
-        types = common[common.index('union transaction_id_union'):common.index('struct razer_argb_report')]
-        definitions = '\n'.join(re.findall(r'^#define (?:USB_VENDOR_ID_RAZER|RAZER_CMD_\w+)[^\n]+', common, re.M))
+        types = common[common.index('struct razer_rgb'):common.index('struct razer_argb_report')]
+        definitions = '\n'.join(re.findall(r'^#define (?:USB_VENDOR_ID_RAZER|RAZER_CMD_\w+|VARSTORE|ZERO_LED|BACKLIGHT_LED|SCROLL_WHEEL_LED|LOGO_LED)[^\n]+', common, re.M))
         accessory = (driver / 'razeraccessory_driver.h').read_text()
         definitions += '\n' + re.search(r'^#define USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO[^\n]+', accessory, re.M).group()
         definitions += '\n' + re.search(r'^#define RAZER_ACCESSORY_MAX_ATTRIBUTES[^\n]+', accessory, re.M).group()
         private = re.search(r'struct razer_accessory_device \{.*?^\};', accessory, re.M | re.S).group()
         headers = '\n'.join(re.sub(r'^#include[^\n]+', '', (driver / name).read_text(), flags=re.M)
-                            for name in ('razeraccessory_dock.h', 'razeraccessory_dock_state.h', 'razeraccessory_dock_session.h'))
+                            for name in ('razeraccessory_dock.h', 'razeraccessory_dock_state.h', 'razeraccessory_dock_settings.h', 'razeraccessory_dock_session.h'))
         helpers = []
         for filename, names in [
             ('razercommon.c', ['razer_send_control_msg', 'razer_get_usb_response', 'razer_calculate_crc', 'get_razer_report', 'razer_report_matches']),
             ('razerchromacommon.c', ['razer_chroma_standard_get_serial', 'razer_chroma_misc_get_polling_rate', 'razer_chroma_misc_get_polling_rate2',
-                                     'razer_chroma_misc_set_polling_rate', 'razer_chroma_misc_set_polling_rate2'])
+                                     'razer_chroma_misc_set_polling_rate', 'razer_chroma_misc_set_polling_rate2',
+                                     'razer_chroma_misc_get_dpi_xy', 'razer_chroma_misc_set_dpi_xy', 'razer_chroma_misc_get_dpi_stages', 'razer_chroma_misc_set_dpi_stages',
+                                     'razer_chroma_misc_get_scroll_mode_v2', 'razer_chroma_misc_set_scroll_mode_v2', 'razer_chroma_misc_get_scroll_acceleration',
+                                     'razer_chroma_misc_set_scroll_acceleration', 'razer_chroma_misc_get_scroll_smart_reel', 'razer_chroma_misc_set_scroll_smart_reel_naga_v3_pro',
+                                     'razer_chroma_extended_matrix_effect_base', 'razer_chroma_extended_matrix_effect_none', 'razer_chroma_extended_matrix_effect_static',
+                                     'razer_chroma_extended_matrix_effect_spectrum', 'razer_chroma_extended_matrix_effect_wave', 'razer_chroma_extended_matrix_effect_reactive',
+                                     'razer_chroma_extended_matrix_effect_breathing_random', 'razer_chroma_extended_matrix_effect_breathing_single', 'razer_chroma_extended_matrix_effect_breathing_dual',
+                                     'razer_chroma_extended_matrix_brightness', 'razer_chroma_extended_matrix_get_brightness', 'razer_chroma_extended_matrix_effect_custom_frame',
+                                     'razer_chroma_extended_matrix_set_custom_frame2', 'razer_naga_trinity_effect_static'])
         ]:
             source = (driver / filename).read_text()
             for name in names:
@@ -462,25 +478,28 @@ class DockSessionTest(unittest.TestCase):
                 self.assertIsNotNone(match, name)
                 helpers.append(match.group())
         core = '\n'.join(re.sub(r'^#include[^\n]+', '', (driver / name).read_text(), flags=re.M)
-                         for name in ('razeraccessory_dock.c', 'razeraccessory_dock_state.c', 'razeraccessory_dock_session.c'))
+                         for name in ('razeraccessory_dock.c', 'razeraccessory_dock_state.c', 'razeraccessory_dock_settings.c', 'razeraccessory_dock_session.c'))
         source = (driver / 'razeraccessory_driver.c').read_text()
         readers = []
-        for name in ('razer_accessory_dock_ready', 'razer_attr_read_mouse_identity', 'razer_attr_read_mouse_poll_rate', 'razer_attr_write_mouse_poll_rate'):
+        for name in ('razer_accessory_dock_ready', 'razer_attr_read_mouse_identity', 'razer_attr_read_mouse_poll_rate', 'razer_attr_write_mouse_poll_rate',
+                     'razer_accessory_setting_kind', 'razer_attr_read_mouse_setting', 'razer_attr_write_mouse_setting'):
             match = re.search(r'^static [^\n]+\b' + name + r'\([^\n]*\n\{.*?^\}', source, re.M | re.S)
             self.assertIsNotNone(match, name)
             readers.append(match.group())
-        unit = '\n'.join([STUBS, definitions, types, headers, private, IO, *helpers, core, *readers, HARNESS])
+        # Generic setting handlers are referenced by the extension harness below;
+        # the base harness also checks lookup without doing additional I/O.
+        unit = '\n'.join([STUBS, definitions, types, headers, private, IO, *helpers, core, *readers, self.harness])
         with tempfile.TemporaryDirectory(prefix='openrazer-dock-session-') as temporary:
             executable = Path(temporary) / 'dock-session'
             result = subprocess.run([compiler, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                                      '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-ftrivial-auto-var-init=pattern', '-pthread',
                                      '-x', 'c', '-', '-o', str(executable)], input=unit, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for suite in ('parser', 'success', 'failures', 'fences', 'queued'):
+            for suite in self.suites:
                 with self.subTest(suite=suite):
                     result = subprocess.run([str(executable), suite], cwd=temporary, capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertRegex(result.stdout, r'\d+ fake dock session ' + suite + ' cases passed')
+                    self.assertRegex(result.stdout, r'\d+ fake dock (?:session|settings) ' + suite + ' cases passed')
                     print(compiler_name + ': ' + result.stdout.strip())
 
     def test_session_with_gcc(self):
