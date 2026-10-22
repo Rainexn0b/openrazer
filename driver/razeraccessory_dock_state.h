@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef RAZERACCESSORY_DOCK_STATE_H
+#define RAZERACCESSORY_DOCK_STATE_H
+
+#include "razeraccessory_dock.h"
+
+struct usb_device;
+struct razer_dock_state;
+
+struct razer_dock_token {
+    u64 instance;
+    u64 generation;
+};
+
+struct razer_dock_snapshot {
+    struct razer_dock_token token;
+    bool active;
+    enum razer_dock_link link;
+    bool identity_valid;
+    u16 pid;
+    char serial[RAZER_DOCK_SERIAL_MAX + 1];
+    bool dpi_valid;
+    u16 dpi_x, dpi_y;
+};
+
+enum razer_dock_change {
+    RAZER_DOCK_CHANGE_LINK = 1,
+    RAZER_DOCK_CHANGE_IDENTITY = 2,
+    RAZER_DOCK_CHANGE_DPI = 4,
+    RAZER_DOCK_CHANGE_ALL = 7,
+};
+
+/* Internal, currently unattached to probe/sysfs. get/put own one reference per
+ * interface; the registry owns no extra reference. Each object pins its USB
+ * parent, never borrows or overwrites USB-parent driver data. Final put unlinks
+ * under the registry mutex, then drains work OUTSIDE that mutex before freeing.
+ * All calls require a live caller-owned reference. Quiesce producers before put.
+ */
+struct razer_dock_state *razer_dock_state_get(struct usb_device *usb);
+void razer_dock_state_put(struct razer_dock_state *state);
+
+/* Exclusive control subscription pins hdev until unbind/work drain. The caller
+ * must unbind before removing its attributes/HID resources or dropping its ref.
+ * notify runs in work context, may take a passive snapshot, but must not call
+ * bind/unbind/put (which drain it). It must not perform RF commands or mutate a
+ * snapshot as if it were current: every delayed action needs a fresh token check.
+ * Bind only AFTER publication in the future adapter; no sysfs names are assumed.
+ */
+typedef void (*razer_dock_notify_fn)(struct hid_device *, const struct razer_dock_snapshot *, unsigned int);
+int razer_dock_state_bind(struct razer_dock_state *state, struct hid_device *hdev, razer_dock_notify_fn notify);
+int razer_dock_state_unbind(struct razer_dock_state *state, struct hid_device *hdev);
+void razer_dock_state_snapshot(struct razer_dock_state *state, struct razer_dock_snapshot *snapshot);
+
+/* Input-safe, no sleeping/I/O. Capture a token BEFORE decoding/deferring a report;
+ * a stale report cannot change a replacement generation. Return 1 on a change,
+ * 0 on a duplicate/unrelated report, negative on rejection. Invalidating an I/O
+ * observation means UNKNOWN, not a confirmed DOWN. Link transitions and identity
+ * replacement clear cached DPI and retire old tokens, even for the same serial.
+ */
+int razer_dock_state_report(struct razer_dock_state *state, struct razer_dock_token token, const u8 *data, size_t size);
+int razer_dock_state_invalidate(struct razer_dock_state *state, struct razer_dock_token token);
+
+/* Caller supplies already correlated/CRC-validated replies in actual query
+ * order: slots, mouse serial, slots. No USB is performed here. Only matching live
+ * slot-1 Naga 00e8 plus a valid serial can establish identity. Other slots remain
+ * inventory-only. Parse errors preserve state; the adapter must invalidate its
+ * observation on any failed query. Output changes only on successful commit.
+ * Matching PID inventories cannot detect an unreported same-model replacement
+ * between USB queries. This host observation is not firmware-atomic identity;
+ * the future adapter still needs serial stability and post-I/O verification.
+ */
+int razer_dock_state_confirm(struct razer_dock_state *state, struct razer_dock_token token, const struct razer_report *before, const struct razer_report *serial, const struct razer_report *after, struct razer_dock_snapshot *confirmed);
+
+/* Instantaneous check, NOT a lease/lock across USB. A future settings adapter
+ * must fence both sides of I/O and verify current identity/readback; a successful
+ * check alone does not authorize a later request or provide firmware atomicity.
+ */
+int razer_dock_state_check(struct razer_dock_state *state, struct razer_dock_token token);
+
+#endif

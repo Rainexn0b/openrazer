@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* Internal Dock Pro ownership/observation core. No probe or sysfs callers yet. */
+
+#include <linux/err.h>
+#include <linux/hid.h>
+#include <linux/kref.h>
+#include <linux/list.h>
+#include <linux/mutex.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/usb/input.h>
+#include <linux/workqueue.h>
+
+#include "razercommon.h"
+#include "razeraccessory_driver.h"
+#include "razeraccessory_dock_state.h"
+
+struct razer_dock_state {
+    struct list_head entry;
+    struct kref ref;
+    struct usb_device *usb;
+    spinlock_t lock;
+    struct razer_dock_snapshot snapshot;
+    unsigned int pending;
+    struct work_struct work;
+    /* lifecycle -> notify -> spin; worker never takes lifecycle or registry. */
+    struct mutex lifecycle;
+    struct mutex notify_lock;
+    struct hid_device *control;
+    razer_dock_notify_fn notify;
+};
+
+static LIST_HEAD(razer_dock_states);
+static DEFINE_MUTEX(razer_dock_states_lock);
+static u64 razer_dock_next_instance;
+
+static void razer_dock_state_work(struct work_struct *work)
+{
+    struct razer_dock_state *state = container_of(work, struct razer_dock_state, work);
+    struct razer_dock_snapshot snapshot;
+    unsigned long flags;
+    unsigned int pending;
+
+    mutex_lock(&state->notify_lock);
+    spin_lock_irqsave(&state->lock, flags);
+    snapshot = state->snapshot;
+    pending = state->pending;
+    state->pending = 0;
+    spin_unlock_irqrestore(&state->lock, flags);
+    if (snapshot.active && pending && state->control && state->notify)
+        state->notify(state->control, &snapshot, pending);
+    mutex_unlock(&state->notify_lock);
+}
+
+/* lock held: queue before releasing it so unbind closes the producer gate before
+ * cancel_work_sync. Work lifetime is covered by the final reference's drain.
+ */
+static void razer_dock_state_changed(struct razer_dock_state *state, unsigned int changes)
+{
+    if (state->snapshot.active) {
+        state->pending |= changes;
+        schedule_work(&state->work);
+    }
+}
+
+static int razer_dock_state_retire(struct razer_dock_state *state)
+{
+    struct razer_dock_snapshot *snapshot = &state->snapshot;
+
+    /* Never wrap a token into authority for old work. A saturated object stays
+     * unusable, including across a control rebind; final put allows a fresh one.
+     */
+    if (snapshot->token.generation != U64_MAX)
+        ++snapshot->token.generation;
+    snapshot->link = RAZER_DOCK_LINK_UNKNOWN;
+    snapshot->identity_valid = false;
+    snapshot->pid = 0;
+    memset(snapshot->serial, 0, sizeof(snapshot->serial));
+    snapshot->dpi_valid = false;
+    snapshot->dpi_x = snapshot->dpi_y = 0;
+    if (snapshot->token.generation == U64_MAX) {
+        snapshot->active = false;
+        return -EOVERFLOW;
+    }
+    return 0;
+}
+
+static int razer_dock_state_current(struct razer_dock_state *state, struct razer_dock_token token)
+{
+    if (state->snapshot.token.generation == U64_MAX)
+        return -EOVERFLOW;
+    if (!state->snapshot.active)
+        return -ENODEV;
+    if (token.instance != state->snapshot.token.instance || token.generation != state->snapshot.token.generation)
+        return -ESTALE;
+    return 0;
+}
+
+struct razer_dock_state *razer_dock_state_get(struct usb_device *usb)
+{
+    struct razer_dock_state *state;
+
+    if (!usb || le16_to_cpu(usb->descriptor.idVendor) != USB_VENDOR_ID_RAZER ||
+        le16_to_cpu(usb->descriptor.idProduct) != USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO)
+        return ERR_PTR(-ENODEV);
+
+    mutex_lock(&razer_dock_states_lock);
+    list_for_each_entry(state, &razer_dock_states, entry) {
+        if (state->usb == usb) {
+            kref_get(&state->ref);
+            mutex_unlock(&razer_dock_states_lock);
+            return state;
+        }
+    }
+    if (razer_dock_next_instance == U64_MAX) {
+        mutex_unlock(&razer_dock_states_lock);
+        return ERR_PTR(-EOVERFLOW);
+    }
+    state = kzalloc(sizeof(*state), GFP_KERNEL);
+    if (!state) {
+        mutex_unlock(&razer_dock_states_lock);
+        return ERR_PTR(-ENOMEM);
+    }
+    kref_init(&state->ref);
+    state->usb = usb_get_dev(usb);
+    spin_lock_init(&state->lock);
+    mutex_init(&state->lifecycle);
+    mutex_init(&state->notify_lock);
+    INIT_WORK(&state->work, razer_dock_state_work);
+    state->snapshot.token.instance = ++razer_dock_next_instance;
+    state->snapshot.link = RAZER_DOCK_LINK_UNKNOWN;
+    list_add(&state->entry, &razer_dock_states);
+    mutex_unlock(&razer_dock_states_lock);
+    return state;
+}
+
+/* Only unlinks, under registry lock. Blocking teardown belongs outside it. */
+static void razer_dock_state_unlink(struct kref *ref)
+{
+    struct razer_dock_state *state = container_of(ref, struct razer_dock_state, ref);
+
+    list_del(&state->entry);
+}
+
+/* lifecycle held. Invalidate BEFORE waiting on the worker/notification callback.
+ * No worker takes lifecycle, so cancellation cannot deadlock on its own lock.
+ */
+static void razer_dock_state_unbind_locked(struct razer_dock_state *state)
+{
+    struct hid_device *control = state->control;
+    unsigned long flags;
+
+    spin_lock_irqsave(&state->lock, flags);
+    state->snapshot.active = false;
+    razer_dock_state_retire(state);
+    state->pending = 0;
+    spin_unlock_irqrestore(&state->lock, flags);
+
+    mutex_lock(&state->notify_lock);
+    state->control = NULL;
+    state->notify = NULL;
+    mutex_unlock(&state->notify_lock);
+    cancel_work_sync(&state->work);
+    if (control)
+        put_device(&control->dev);
+}
+
+void razer_dock_state_put(struct razer_dock_state *state)
+{
+    bool final;
+
+    if (!state)
+        return;
+    mutex_lock(&razer_dock_states_lock);
+    final = kref_put(&state->ref, razer_dock_state_unlink);
+    mutex_unlock(&razer_dock_states_lock);
+    if (!final)
+        return;
+
+    mutex_lock(&state->lifecycle);
+    razer_dock_state_unbind_locked(state);
+    mutex_unlock(&state->lifecycle);
+    usb_put_dev(state->usb);
+    kfree(state);
+}
+
+int razer_dock_state_bind(struct razer_dock_state *state, struct hid_device *hdev, razer_dock_notify_fn notify)
+{
+    struct usb_interface *intf;
+    unsigned long flags;
+    int err = 0;
+
+    if (!hdev || !notify)
+        return -EINVAL;
+    if (hdev->bus != BUS_USB || !hdev->dev.parent || !hdev->dev.parent->parent || hid_to_usb_dev(hdev) != state->usb)
+        return -ENODEV;
+    intf = to_usb_interface(hdev->dev.parent);
+    if (intf->cur_altsetting->desc.bInterfaceNumber != 0 ||
+        intf->cur_altsetting->desc.bInterfaceProtocol != USB_INTERFACE_PROTOCOL_MOUSE)
+        return -EOPNOTSUPP;
+
+    mutex_lock(&state->lifecycle);
+    if (state->control) {
+        err = -EBUSY;
+        goto out;
+    }
+    mutex_lock(&state->notify_lock);
+    spin_lock_irqsave(&state->lock, flags);
+    if (state->snapshot.token.generation >= U64_MAX - 1) {
+        err = -EOVERFLOW;
+    } else {
+        get_device(&hdev->dev);
+        state->control = hdev;
+        state->notify = notify;
+        razer_dock_state_retire(state);
+        state->snapshot.active = true;
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+    }
+    spin_unlock_irqrestore(&state->lock, flags);
+    mutex_unlock(&state->notify_lock);
+out:
+    mutex_unlock(&state->lifecycle);
+    return err;
+}
+
+int razer_dock_state_unbind(struct razer_dock_state *state, struct hid_device *hdev)
+{
+    int err = 0;
+
+    mutex_lock(&state->lifecycle);
+    if (!hdev || state->control != hdev)
+        err = -ENOENT;
+    else
+        razer_dock_state_unbind_locked(state);
+    mutex_unlock(&state->lifecycle);
+    return err;
+}
+
+void razer_dock_state_snapshot(struct razer_dock_state *state, struct razer_dock_snapshot *snapshot)
+{
+    unsigned long flags;
+
+    spin_lock_irqsave(&state->lock, flags);
+    *snapshot = state->snapshot;
+    spin_unlock_irqrestore(&state->lock, flags);
+}
+
+int razer_dock_state_invalidate(struct razer_dock_state *state, struct razer_dock_token token)
+{
+    unsigned long flags;
+    int err;
+
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_state_current(state, token);
+    if (!err) {
+        err = razer_dock_state_retire(state);
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+    }
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+int razer_dock_state_report(struct razer_dock_state *state, struct razer_dock_token token, const u8 *data, size_t size)
+{
+    struct razer_dock_event event;
+    struct razer_dock_snapshot *snapshot = &state->snapshot;
+    unsigned long flags;
+    int err = razer_dock_decode_notification(data, size, &event);
+
+    if (err <= 0)
+        return err;
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_state_current(state, token);
+    if (err)
+        goto out;
+    if (event.type == RAZER_DOCK_EVENT_LINK) {
+        if (snapshot->link != event.value.link) {
+            err = razer_dock_state_retire(state);
+            if (err)
+                goto out;
+            snapshot->link = event.value.link;
+            razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+            err = 1;
+        }
+    } else if (!snapshot->identity_valid || snapshot->link != RAZER_DOCK_LINK_UP) {
+        err = -ENODATA;
+    } else if (!event.value.dpi.x || !event.value.dpi.y || event.value.dpi.x > 50000 || event.value.dpi.y > 50000) {
+        err = -ERANGE;
+    } else if (!snapshot->dpi_valid || snapshot->dpi_x != event.value.dpi.x || snapshot->dpi_y != event.value.dpi.y) {
+        snapshot->dpi_x = event.value.dpi.x;
+        snapshot->dpi_y = event.value.dpi.y;
+        snapshot->dpi_valid = true;
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_DPI);
+        err = 1;
+    }
+out:
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+int razer_dock_state_confirm(struct razer_dock_state *state, struct razer_dock_token token, const struct razer_report *before, const struct razer_report *serial, const struct razer_report *after, struct razer_dock_snapshot *confirmed)
+{
+    struct razer_dock_slots first, last;
+    struct razer_dock_snapshot *snapshot = &state->snapshot;
+    char decoded[RAZER_DOCK_SERIAL_MAX + 1] = {0};
+    unsigned long flags;
+    int err;
+
+    if (!confirmed)
+        return -EINVAL;
+    err = razer_dock_decode_slots(before, &first);
+    if (!err)
+        err = razer_dock_decode_slots(after, &last);
+    if (!err)
+        err = razer_dock_decode_serial(serial, decoded, sizeof(decoded));
+    if (err)
+        return err;
+
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_state_current(state, token);
+    if (err)
+        goto out;
+    if (!first.count || !last.count || !first.slots[0].available || !last.slots[0].available) {
+        err = -ENODEV;
+    } else if (first.slots[0].pid != last.slots[0].pid) {
+        err = -ESTALE;
+    } else if (first.slots[0].pid != 0x00e8) {
+        err = -EOPNOTSUPP;
+    }
+    if (err) {
+        razer_dock_state_retire(state);
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+        goto out;
+    }
+    if (snapshot->link == RAZER_DOCK_LINK_DOWN) {
+        err = -ENODEV;
+        goto out;
+    }
+    if (!snapshot->identity_valid || strcmp(snapshot->serial, decoded)) {
+        err = razer_dock_state_retire(state);
+        if (err)
+            goto out;
+        snapshot->link = RAZER_DOCK_LINK_UP;
+        snapshot->identity_valid = true;
+        snapshot->pid = 0x00e8;
+        memcpy(snapshot->serial, decoded, sizeof(decoded));
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+    }
+    *confirmed = *snapshot;
+out:
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+int razer_dock_state_check(struct razer_dock_state *state, struct razer_dock_token token)
+{
+    unsigned long flags;
+    int err;
+
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_state_current(state, token);
+    if (!err && (!state->snapshot.identity_valid || state->snapshot.link != RAZER_DOCK_LINK_UP))
+        err = -ENODATA;
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
