@@ -179,15 +179,26 @@ static struct razer_dock_session razer_dock_session_begin(struct hid_device *hde
     return session;
 }
 
-int razer_dock_session_identity(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, struct razer_dock_snapshot *identity)
+typedef int (*razer_dock_session_action)(struct hid_device *, const struct razer_dock_guard *, void *);
+
+/* One lifetime/identity fence for every operation, including future settings.
+ * The caller validates arguments and keeps action results local until success.
+ */
+static int razer_dock_session_run(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, const struct razer_dock_token *token, const char *serial, razer_dock_session_action action, void *context, struct razer_dock_snapshot *identity)
 {
     struct razer_dock_session session;
-    struct razer_dock_snapshot verified;
+    struct razer_dock_snapshot verified, final;
+    struct razer_dock_guard guard = {razer_dock_session_guard, &session};
     int err;
 
-    if (!hdev || !lock || !state || !identity)
-        return -EINVAL;
-    session = razer_dock_session_begin(hdev, state);
+    if (token) {
+        session.hdev = hdev;
+        session.state = state;
+        session.token = *token;
+        session.expected_serial = serial;
+    } else {
+        session = razer_dock_session_begin(hdev, state);
+    }
     mutex_lock(lock);
     err = razer_dock_session_guard(&session);
     if (err) {
@@ -195,84 +206,62 @@ int razer_dock_session_identity(struct hid_device *hdev, struct mutex *lock, str
         return err;
     }
     err = razer_dock_session_verify(&session, &verified);
+    if (!err && action) {
+        if (!session.expected_serial)
+            session.expected_serial = verified.serial;
+        err = action(hdev, &guard, context);
+        if (!err)
+            err = razer_dock_session_verify(&session, &final);
+    }
     if (!err)
         err = razer_dock_session_guard(&session);
     if (err)
         razer_dock_session_fail(&session, err);
-    else
-        *identity = verified;
+    else if (identity)
+        *identity = action ? final : verified;
     mutex_unlock(lock);
     return err;
 }
 
+int razer_dock_session_identity(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, struct razer_dock_snapshot *identity)
+{
+    if (!hdev || !lock || !state || !identity)
+        return -EINVAL;
+    return razer_dock_session_run(hdev, lock, state, NULL, NULL, NULL, NULL, identity);
+}
+
+static int razer_dock_session_read_poll(struct hid_device *hdev, const struct razer_dock_guard *guard, void *context)
+{
+    return razer_dock_get_poll_rate_locked(hdev, context, guard);
+}
+
 int razer_dock_session_get_poll(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, struct razer_dock_snapshot *identity, u16 *rate)
 {
-    struct razer_dock_session session;
-    struct razer_dock_snapshot verified, final;
-    struct razer_dock_guard guard = {razer_dock_session_guard, &session};
     u16 observed;
     int err;
 
     if (!hdev || !lock || !state || !identity || !rate)
         return -EINVAL;
-    session = razer_dock_session_begin(hdev, state);
-    mutex_lock(lock);
-    err = razer_dock_session_guard(&session);
-    if (err) {
-        mutex_unlock(lock);
-        return err;
-    }
-    err = razer_dock_session_verify(&session, &verified);
-    if (!err) {
-        session.expected_serial = verified.serial;
-        err = razer_dock_get_poll_rate_locked(hdev, &observed, &guard);
-    }
+    err = razer_dock_session_run(hdev, lock, state, NULL, NULL, razer_dock_session_read_poll, &observed, identity);
     if (!err)
-        err = razer_dock_session_verify(&session, &final);
-    if (!err)
-        err = razer_dock_session_guard(&session);
-    if (err) {
-        razer_dock_session_fail(&session, err);
-    } else {
-        *identity = final;
         *rate = observed;
-    }
-    mutex_unlock(lock);
     return err;
+}
+
+static int razer_dock_session_write_poll(struct hid_device *hdev, const struct razer_dock_guard *guard, void *context)
+{
+    const u16 *rate = context;
+
+    return razer_dock_set_poll_rate_locked(hdev, *rate, guard);
 }
 
 int razer_dock_session_set_poll(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, const struct razer_dock_poll_target *target)
 {
-    struct razer_dock_session session;
-    struct razer_dock_snapshot verified;
-    struct razer_dock_guard guard = {razer_dock_session_guard, &session};
-    int err;
+    u16 rate;
 
     if (!hdev || !lock || !state || !target || !razer_dock_poll_rate_supported(target->rate) ||
         !target->serial[0] || !memchr(target->serial, '\0', sizeof(target->serial)))
         return -EINVAL;
-    session.hdev = hdev;
-    session.state = state;
-    session.token = target->token;
-    session.expected_serial = target->serial;
-    mutex_lock(lock);
-    /* Reject an invalid/stale requested target without invalidating an otherwise
-     * valid observation. Only a verification attempt can make it unknown.
-     */
-    err = razer_dock_session_guard(&session);
-    if (err) {
-        mutex_unlock(lock);
-        return err;
-    }
-    err = razer_dock_session_verify(&session, &verified);
-    if (!err)
-        err = razer_dock_set_poll_rate_locked(hdev, target->rate, &guard);
-    if (!err)
-        err = razer_dock_session_verify(&session, &verified);
-    if (!err)
-        err = razer_dock_session_guard(&session);
-    if (err)
-        razer_dock_session_fail(&session, err);
-    mutex_unlock(lock);
-    return err;
+    rate = target->rate;
+    return razer_dock_session_run(hdev, lock, state, &target->token, target->serial, razer_dock_session_write_poll, &rate, NULL);
 }
