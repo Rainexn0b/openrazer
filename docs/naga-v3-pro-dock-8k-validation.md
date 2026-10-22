@@ -1,6 +1,6 @@
 # Local Dock/8 kHz Validation Record
 
-Started: 2026-10-20. Status: Phases 0, 1, and 2 complete locally; Phase 3 in progress. This is not a
+Started: 2026-10-20. Status: Phases 0–3 complete locally in source/software; Phase 4 next. This is not a
 hardware acceptance or remote-upgrade approval record.
 
 ## Source And Worktree Preservation
@@ -1097,13 +1097,141 @@ Artifacts under
 | `phase3-session-profile-api.json` | `19399175d982ff460fd004d80f6d5807233c9c9d9b6e31b06d8ff9213b09cc69` |
 | `phase3-session-preserved-behavior.json` | `3e75cd4b22b0399fba5fb645b82bed3fa32d7d7b3427daa5193df2c6f5855464` |
 
+## Phase 3 Settings Relay And Software Completion
+
+Date: 2026-10-22. Status: **Phase 3 source/software exit complete**; hardware
+acceptance remains pending. Final tested/built source:
+`516a1ed9fb88c3243f3627bc7679db7ca6f6a995`. Separate preceding refactors are
+`7b521919` (one guarded session transaction runner) and `21d1aa94` (shared
+canonical target header/serial parsers). Both retain prior session expectations
+before the new settings implementation is added.
+
+### Implemented Candidate Kernel Settings
+
+`driver/razeraccessory_dock_settings.c` reuses the compat command builders and
+immutable reference wire policy for the recognized slot-1 Naga V3 only. The
+direct/common/protocol/state sources are byte-for-byte unchanged from this
+checkpoint's entry. There is no older-mouse/scroll-v1 fallback or raw caller
+control of commands, LED IDs, packet length or storage selectors.
+
+- **DPI:** exact `100..50000` X/Y coordinates, never silent clamp/wraparound.
+- **Stages:** exactly 1–5 pairs plus a valid active index; bounded seven-byte wire
+  records with checked indices, storage and length. No truncated/extra input is
+  silently dropped. All stage counts and active indices are exercised.
+- **Scroll:** v2 `0..2` mode, boolean acceleration and the Naga V3 Smart Reel
+  setter's full **80-byte** argument block; no v1/default downgrade.
+- **Brightness:** separate thumb-grid/wheel/logo controls with exact bounded
+  value readback and storage/LED correlation.
+- **Lighting:** applicable none/static/spectrum/breath/reactive effects, wheel/logo
+  wave, and bounded one-row/three-column custom frames. Thumb-grid static sends
+  the compat mode-switch then Trinity static report; thumb-grid breath/reactive
+  use `BACKLIGHT_LED`, rather than blindly copying the generic relay family.
+
+Nine new candidate files use the existing versioned
+`1:instance:generation:1:00e8:SERIAL` guard followed by a canonical decimal value
+vector. Eight are read/write (DPI, stages, three scroll controls, three brightness
+controls); lighting is write-only. The full vector is validated before any I/O,
+including zero values where allowed and all RGB/frame bounds. The contract
+document accompanies the feature and defines each shape/effect code.
+
+The shared session runner keeps one physical command mutex, entry-generation
+capture, repeated live slot/serial checks, every-exchange route guards, and
+post-operation identity confirmation. All non-lighting writes require exact
+readback before success. Existing polling formats/policy remain unchanged.
+New consumers cannot omit a serial/token guard or turn malformed input into a
+default value. All queries remain explicitly on-demand, not automatic probe,
+worker, resume, pairing, scanning or cleanup operations.
+
+**Lighting is ACK/identity-confirmed, not visually verified.** No validated
+effect/colour getter is claimed. A failure during a multi-report sequence can
+leave a partial visual change; no rollback/retry or observed-effect persistence
+is authorized. The last unsolicited DPI announcement remains separate from a
+current DPI query or pending application intent. Finite host serial checks are
+still not firmware-atomic routing or proof of effective polling frequency.
+
+### Source-Derived Settings And Failure Tests
+
+`daemon/tests/test_dock_settings.py` extends the common scripted session fixture,
+compiling all four real cores, actual generic sysfs handlers and compat builders.
+Independent USB scripts assert request class/command/size/full payload and
+31 ms waits while the physical command mutex is held. No real I/O is available.
+
+Each GCC/Clang ASan/UBSan variant passes **524,646 settings cases**:
+
+| Section | Cases | Coverage |
+| --- | ---: | --- |
+| Values/parser | 524,294 | All 16-bit values across the eight readable settings, canonical guards/vectors and no changed output on invalid input |
+| Wire/round trips | 61 | Real sysfs reads/writes, 50,000 DPI, every stage count/active index, applicable zone/effect payloads and custom-frame segments |
+| Errors | 186 | Every settings/readback/post-verification stage, USB/checksum/busy errors, unequal readback, malformed stage reports, uncertain first/second lighting report |
+| Retirement | 96 | Every exchange of Smart Reel and two-report thumb static under down/source/control/replacement events; newer observations preserved |
+| Bounds | 9 | Every decoder length, storage correlation, stale/malformed targets, frame/colour/operation bounds and no I/O on rejection |
+
+Most of the large count is deterministic exhaustive value sweeps, not different
+scheduler interleavings. Named **in-memory mutations** shortening Smart Reel to
+the generic two-byte setter or removing the stage payload-length check fail
+both compiler variants. Those logs demonstrate harness sensitivity, not compat
+defects or changes to accepted working files. Initial bring-up logs predate 23
+additional wire/error scenarios; final acceptance uses the complete manifest.
+
+The integrated accessory harness now passes **1,867 cases per compiler**, sweeping
+63 referenced attributes with a maximum 32 owned by any one interface. Added
+attributes automatically participate in publication-failure and live-sibling
+unwind cases. Previous protocol (140,157), session (65,715) and state (31) case
+expectations remain passing. Shared fixtures reuse fake kernel primitives, not
+handwritten replacements for the real state/probe/session failure paths.
+
+### Full Exit Checks And Evidence
+
+| Check | Result |
+| --- | --- |
+| Entry / final isolated suite | 186 before work; **188 passed, zero skips** at final source, no tracebacks/ignored destructor exceptions |
+| Original compat focused suite | **55 passed**, independently re-run |
+| Repeats | Ten runs of all ten GCC/Clang harness variants; 100 unittest invocations, including 10,492,920 settings case invocations |
+| Strict kernel builds | All four modules pass `KCFLAGS='-Wall -Werror'` on current Clang/`LLVM=1` and LTS GCC headers |
+| Quality | Project C/Python formatting, strict client/create-fake-device typing, pylint, bytecode and whitespace pass |
+| Python APIs/settings | All 276 profile inventories unchanged; production daemon/client Python source unchanged |
+| Generated metadata | All 276 candidate fixtures/AppStream reproduce exactly; only Dock Pro gains nine setting placeholders; README/udev PID checks pass |
+| Preservation | Existing commands, attributes/handlers/publication order, interface/raw/cleanup lifetimes and baseline refs/v1 tag preserved; no automatic query caller added |
+
+Final built driver tree: `026ff958541880a26ca9a118c0147faa8d7d2cf2`, for
+`7.2.10-1-cachyos` and `6.18.55-2-cachyos-lts`. The current-kernel notice remains
+Clang 23.1.1 versus 23.1.3; LTS has no warnings. Module/log hashes and the 439-file
+tested source/script/fixture manifest are retained. Fake files are empty
+placeholders, not implementations of the kernel's errors or guarded semantics.
+
+**Next: Phase 4 daemon/client integration.** Phase 3 completion is software-only
+and does not bypass the capture/remapping, immutable package/cohort or coordinated
+activation gates. The user has connected a Naga and dock; neither was queried or
+operated during this work. No validation action is needed from the user yet.
+Read-only captures and physical settings/visual/frequency acceptance will be
+explicitly coordinated at their later checkpoints. No install, module load,
+daemon restart, implementation push or promotion occurred; compat/v1 remain
+at `26b0eeb5`.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-22/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase3-settings-entry.json` | `5852778acf3578bdadbc66e737e70fb9ffef635e67ad319d57d5be5effc79bab` |
+| `phase3-settings-refactor-tests.log` | `056a7709d3756a3710ded5644bc98eaced616dadac17c576e3b46f32ca3b1728` |
+| `phase3-settings-parser-refactor-tests.log` | `024160528ac719e15b1ac9adc7bc714d16112c4c7be4b502c6dfe4944195775a` |
+| `phase3-settings-mutation-short-smart-reel.log` | `b6fd9efb9a048070e684619e519a23aebceeee51143329e05750d656e8aa74fa` |
+| `phase3-settings-mutation-truncated-stages-accepted.log` | `132b59069bc2bd2281a5e77aaffeaf15b5c47d16a1ed5c614924f22a6189cf85` |
+| `phase3-settings-tests.json` | `64e35cb0971ebe77d88876cbbc17adf9fa44882f1e037e57b9539af756c817a5` |
+| `phase3-settings-kernel-builds.json` | `0c142bc4cf5c9c7bffb2b43e07f6c4b5d122deae770fb26470d23f77c7acada0` |
+| `phase3-settings-quality.json` | `581a1a88cf70384ad801988537cbdf91d8e01f6da4d9f550bb51a08a2e543d50` |
+| `phase3-settings-generation.json` | `5732ca8c9aac732304c2014ae14e7cd7d4ebd0414cfcd56b734a46622c0abb19` |
+| `phase3-settings-stress.json` | `9ec69f461563e1c53947ac87eb1301e3fc2e35292bf95a6ada89e77a7369aca6` |
+| `phase3-settings-profile-api.json` | `1c0da036c93181887e4f5824077d0df1eb6ff9e75a3c2a92490770d47ff09a51` |
+| `phase3-settings-preserved-behavior.json` | `1159f25c78160efcc31554a4a7ca334e92d66e10047a32f556c22990648b09f2` |
+
 ## Outstanding Gates
 
-Remaining Phase 3 Naga-specific settings relay commands, public dock
-transport/identity APIs, dock driver support,
+Public dock transport/identity APIs, daemon dock-child discovery/lifecycle,
 control-panel changes, candidate packages, and every physical acceptance scenario
-are pending. Current kernel compilation is not validation of the still-unwritten
-dock implementation. The package recipes' original 55-test manifests and Naga
+are pending. Current kernel compilation does not validate those future consumers
+or physical firmware behavior. The package recipes' original 55-test manifests and Naga
 Control pins remain unchanged; coordinated candidate manifest/pin/installer work
 is still required before package acceptance. No candidate is installed, approved,
 or ready for promotion.

@@ -1,20 +1,22 @@
 # Naga V3 Pro Dock And 8 kHz Implementation Plan
 
 Created: 2026-10-20. Last updated: 2026-10-22.
-Status: Phases 0, 1, and 2 complete locally; Phase 3 in progress.
+Status: Phases 0–3 complete locally in source/software; Phase 4 is next.
 Implementation was requested after this plan was created. Installation/hardware
 operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 186 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 188 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
-passes 1,822 cases per compiler, including descriptor and callback-drain checks.
+passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
 harness passes 31 scenarios. The new verified-session harness passes 65,715
-cases per compiler. All eight GCC/Clang ASan/UBSan variants pass ten repeated
-runs. Shared state is attached to probe/raw/teardown; explicit identity queries
-and serial/token-bound polling are available in candidate kernel sysfs only.
+cases per compiler; the settings-vector harness adds 524,646 cases per compiler.
+All ten GCC/Clang ASan/UBSan variants pass ten repeated runs. Shared state is
+attached to probe/raw/teardown; verified polling, scroll, DPI and lighting relay
+are available in candidate kernel sysfs only. Lighting confirms ACK/identity,
+not visual effect readback; no hardware acceptance is claimed.
 The current C source builds all four modules against both available kernel/header configurations;
 276 physical profile API/settings inventories match the Phase 2 entry checkpoint,
 and generated fixtures/AppStream remain byte-for-byte reproducible. Only the Dock
@@ -179,15 +181,15 @@ their own regressions; they are not presented as behavior-preserving refactors.
 
 ### Phase 3: Safe Dock Kernel Transport
 
-- [ ] Add dock mouse-command relay with validated command/response matching,
+- [x] Add dock mouse-command relay with validated command/response matching,
   explicit busy/unsupported/timeout results, and appropriate RF command timing.
   - [x] Internal single-packet protocol core with strict correlation/checksum,
     separate status/USB errors, bounded decoding, and 31 ms mouse-command timing.
     Introduction checkpoint: `a71c4a61`; session callers were added separately below.
   - [x] Connect polling/identity to host-fenced on-demand sessions at `b805b276`,
     with whole-operation command locking and per-exchange route checks.
-  - [ ] Physical acceptance of framing, timing and relay behavior; software
-    observations/readback are not effective-frequency or firmware-atomic proof.
+  Physical framing/timing/relay acceptance remains a separate Phase 7 gate;
+  software observations/readback are not effective-frequency or firmware-atomic proof.
 - [x] Implement reference-counted interface-shared link/DPI/paired-identity state,
   bounded report decoding, and userspace notifications outside interrupt context.
   - [x] Bounded link/DPI decoder; notification reports are forwarded to HID,
@@ -215,11 +217,12 @@ their own regressions; they are not presented as behavior-preserving refactors.
     through on-demand sessions and reject queued old-generation work.
 - [x] Separate physical dock controls from mouse relay controls. Preserve dock
   lighting and default input forwarding; verify interface ownership/capabilities.
-- [ ] Implement the Naga V3 scroll protocol v2, Smart Reel payload, 50,000-DPI handling,
+- [x] Implement the Naga V3 scroll protocol v2, Smart Reel payload, 50,000-DPI handling,
   and the applicable logo/wheel/thumb-grid relay commands for the V3 mouse.
-  Candidate setting-vector contracts and source-derived wire/failure tests now
-  cover these operations through the shared session runner. Final whole-suite,
-  strict-build and metadata validation is pending; hardware is not accepted.
+  Validated source `516a1ed9`: bounded one-to-five-stage DPI vectors, exact scalar
+  readback, the 80-byte Smart Reel setter, guarded multi-report thumb-grid static,
+  logo/wheel effects, and bounded one-row/three-column custom frames. Entire
+  payloads are validated before I/O. Lighting remains ACK-only, not visual proof.
 - [x] Add live-slot polling configuration and verified reads, with plain-command
   fallback only when explicitly unsupported. Never silently replace a requested
   unsupported/malformed rate with a default such as 500 Hz.
@@ -234,13 +237,14 @@ their own regressions; they are not presented as behavior-preserving refactors.
 **Exit:** sanitized C harnesses and strict builds pass for all four modules on
 both intended GCC/Clang kernel configurations; no modules have been loaded yet.
 
-Current checkpoint validates notification attachment and candidate on-demand
-identity/polling sessions as source/software only. The lock-only protocol refactor
-`dc8f43f4` is separate from session functionality `b805b276`. Phase 3 remains open
-for the Naga-specific scroll/DPI/lighting relay commands, which must retain the
-direct-route regressions. Daemon/client dock integration, remapping and hardware acceptance
-remain pending. No module/package installation or remote promotion is authorized
-by these results. Host cache checks are not USB leases or firmware-atomic identity.
+Phase 3's source/software exit is complete at `516a1ed9`; physical acceptance is
+not. Shared transaction/target parser refactors `7b521919` and `21d1aa94` precede
+the settings functionality. All direct regressions and pre-existing Python API
+inventories remain preserved. Phase 4 daemon/client integration is next; Naga
+Control, remapping/captures, immutable local packages and coordinated hardware
+tests remain pending. Do not install/load or promote based on this checkpoint.
+Host cache checks are not USB leases or firmware-atomic identity, and an ACK is
+not a visual or effective-frequency measurement.
 
 ### Phase 4: Dock Daemon And Python Client
 

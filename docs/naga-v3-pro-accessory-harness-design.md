@@ -5,9 +5,10 @@ accessory probe/sysfs/HID lifetime subset is implemented and validated at
 `0c9f4a73`; the standalone protocol core and its sanitized harness are validated at
 `a71c4a61`. Shared state was validated through `460d54db`; probe/raw/teardown
 attachment and passive cached sysfs notifications are validated at `9d251dd7`.
-On-demand verified identity/polling sessions are validated at `b805b276` after the
-separate lock-only refactor `dc8f43f4`. Other relay commands and physical firmware
-acceptance remain pending. No kernel modules were loaded.
+On-demand identity/polling sessions were validated at `b805b276`. Naga-specific
+scroll/DPI/lighting vectors and the Phase 3 software exit are validated at
+`516a1ed9`, after separate session/parser refactors. Physical firmware acceptance
+remains pending. No kernel modules were loaded or connected hardware queried.
 
 ## Source-Derived Harness
 
@@ -94,9 +95,9 @@ Each compiler passes 140,157 cases; ten repeated GCC/Clang runs pass as well.
 Slot inventory/serial syntax alone is not live model authorization, and a DPI
 event does not prove a mouse identity. The command core is now used only by
 explicit on-demand sysfs sessions, with repeated live slot/serial verification
-and per-exchange host route fences. Physical framing acceptance and the other
-Naga relay commands remain pending. Continue to exercise integrated lifetime and
-direct-device tests whenever another command is connected.
+and per-exchange host route fences. The applicable Naga relay commands now use
+the same runner; physical framing acceptance remains pending. Continue to
+exercise integrated lifetime and direct-device tests when consumers are added.
 
 ## Internal Shared-State Harness
 
@@ -132,7 +133,7 @@ callback and resume handler now compile together with the **whole real state
 core** and bounded decoders. Kernel ref/work/device primitives are shared with
 the standalone state harness; the state implementation is not stubbed out.
 
-Each compiler now passes 1,822 accessory scenarios. This includes all old PID and
+Each compiler now passes 1,867 accessory scenarios. This includes all old PID and
 attribute-prefix cases, new shared-state/bind/open failures, both source/control
 probe and detach orders, physical-parent isolation, resume invalidation and
 descriptor-role checks. A descriptor scenario sweeps 12,288 combinations plus
@@ -145,12 +146,12 @@ gates before draining each one, retain private/shared memory and HID pins for
 the required lifetime, and leave other owners usable. Named in-memory source
 mutations (omitted source unbind, bypassed source gate) fail both compiler
 variants; those are harness-sensitivity evidence, not baseline defects or edits
-to accepted source. The current repeat checkpoint includes this harness and all
-three other sanitized harnesses described here.
+to accepted source. The current repeat checkpoint includes all five harnesses
+(ten compiler variants) described here.
 
 ## Verified Session Harness
 
-`daemon/tests/test_dock_session.py` compiles all three real protocol/state/session
+`daemon/tests/test_dock_session.py` compiles the real protocol/state/session/settings
 cores, real common USB/CRC/report builders and the actual identity/polling sysfs
 handlers. USB scripts assert exact commands, transactions, slot selector and
 31 ms wait while the single physical command mutex is held. No permissive I/O
@@ -167,9 +168,32 @@ proves a queued read captures its generation before waiting on the command mutex
 Readiness/no-source/link-down/no-identity checks fail without a mouse query.
 
 The retained draft red run reproduces an extra query after the two serials
-disagreed; final source stops immediately. Ten repeated runs of all eight
+disagreed; final source stops immediately. Ten repeated runs of all ten
 compiler/harness variants pass. Host-side checks and fake readback do not prove
 firmware-atomic serial routing, effective 8 kHz input or physical acceptance.
+
+## Naga Settings Vector Harness
+
+`daemon/tests/test_dock_settings.py` extends the scripted session fixture without
+copying any driver implementation. It compiles all four real cores and actual
+generic sysfs handlers with the existing compat builders. Independent scripts
+assert exact command/class/length/payload, including the 80-byte Smart Reel block,
+all stage counts/active indices, 50,000 DPI and lighting zone/family differences.
+Each compiler passes 524,646 cases; most are exhaustive value/parser sweeps, not
+different race schedules. Lighting ACKs are not claimed as observed visual state.
+
+All scalar/DPI/stage writes require exact readback, plus the runner's identity
+verification. Every relevant exchange boundary is retired under test, including
+both reports of thumb-grid static. Full-vector validation rejects malformed or
+out-of-range input before any I/O; bounded decoder tests preserve caller output
+on truncation/storage/index/coordinate failures. Partial lighting failures stop
+immediately without retry/rollback. Named in-memory mutations shortening Smart
+Reel or accepting truncated stages fail both compiler variants; accepted source
+and working files remain unchanged. All ten variants pass ten repeated runs.
+
+Phase 3's software gate is complete. The tests still model kernel primitives;
+they do not prove physical USB/kernfs scheduling, firmware semantics, visual RGB
+results or measured polling frequency. Hardware remains a later coordinated gate.
 
 ## Known Baseline Defects And Landing Policy
 
