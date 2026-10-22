@@ -7,10 +7,12 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 182 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 184 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The accessory lifetime harness retains 1,751 cases per
 compiler. The new dormant dock protocol core passes 140,157 cases with each of GCC
 and Clang under ASan/UBSan, including ten repeat runs of both compiler variants.
+The new dormant shared-state core passes 31 ownership/identity scenario cases per
+compiler, also repeated ten times with explicit callback/work barriers.
 The current C source builds all four modules against both available kernel/header configurations;
 276 physical profile API/settings inventories match the Phase 2 entry checkpoint,
 and generated fixtures/AppStream remain byte-for-byte reproducible. These
@@ -184,7 +186,11 @@ their own regressions; they are not presented as behavior-preserving refactors.
   bounded report decoding, and userspace notifications outside interrupt context.
   - [x] Standalone bounded link/DPI notification decoder; no cache updates or
     raw-event consumption/notifications are enabled yet.
-  - [ ] Shared ownership, identity generations, cache invalidation and worker draining.
+  - [x] Internal USB-parent-pinned reference registry, control subscription,
+    host instance/generation tokens, slot/serial/slot confirmation, cache
+    invalidation and worker draining, validated at `460d54db`.
+  - [ ] Attach those owners to actual HID interfaces/probe/raw callbacks, establish
+    serial stability across real queries, and publish userspace notifications.
 - [ ] Publish initialized state before sysfs; return actual probe errors and
   unwind attributes, HID ownership, queued work, and references on every failure.
   Do not copy the reference probe's free-and-return-zero failure path.
@@ -209,9 +215,11 @@ their own regressions; they are not presented as behavior-preserving refactors.
 both intended GCC/Clang kernel configurations; no modules have been loaded yet.
 
 Current checkpoint validates the existing accessory safety foundation and dormant
-protocol/polling helpers only. Shared link/DPI identity ownership, notifications,
-identity fencing, and published relay/8 kHz controls are still pending. Phase 3 is
-not complete and docked-Naga support is not enabled.
+protocol/polling/state helpers only. Probe/raw-event integration, real query and
+settings identity fencing, userspace notifications, and published relay/8 kHz
+controls are still pending. Phase 3 is not complete and docked-Naga support is not
+enabled. Host cache-token checks are not leases across USB or firmware-atomic
+identity guarantees.
 
 ### Phase 4: Dock Daemon And Python Client
 

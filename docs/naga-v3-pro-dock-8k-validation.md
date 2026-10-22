@@ -673,9 +673,145 @@ New artifacts are under
 | `phase3-relay-stress.json` | `a8b52bdd7a759f6c5c7d884050f29f2a6029273d49bfbdc6d2585b63ef2a3a84` |
 | `phase3-relay-preserved-behavior.json` | `7e63c2c9bb180a5e05d6bbef7f698aa1823118b6a1928830adbeb96ce298af3a` |
 
+## Phase 3 Internal Shared-State And Identity Cache
+
+Date: 2026-10-22. Status: dormant ownership core validated; **Phase 3 remains
+incomplete**. Implementation commits: `a936184f` (new core) and `460d54db` (failed
+confirmation invalidation). Final tested/built source:
+`460d54dbef81e724f3aa6f9775d3344702ebc3ca`.
+
+### Ownership And Observation Policy
+
+`driver/razeraccessory_dock_state.c` and its header implement an internal registry
+keyed by the actual USB parent pointer. Every interface acquisition owns one
+reference; each shared object pins that USB device. The registry does not hold a
+hidden extra reference, and USB-parent driver data is never borrowed/overwritten.
+The final reference unlinks the object under the registry mutex, then closes the
+producer gate, drains work and releases pins **outside** that mutex. Concurrent
+acquisition during old-state draining gets a new instance, not the retiring one.
+
+An exclusive control subscriber pins its HID device. Separate lifecycle and
+notification mutexes allow teardown to invalidate the cache before waiting on
+a blocked callback, while preventing a new binding until the old work is drained.
+The worker never takes the lifecycle/registry mutex. Producers queue under the
+state spinlock and cannot schedule after unbind closes the gate. Notifications
+coalesce change flags, take a current snapshot in work context, and perform no RF
+traffic. The caller must own its reference, quiesce producers before put, and
+unbind before removing control attributes/HID resources; callbacks cannot drain
+themselves by calling bind/unbind/put.
+
+Cache tokens contain a module-lifetime instance plus per-object generation.
+Link transitions, invalidation, control detach/rebind and identity replacement
+retire old tokens and clear serial/model/DPI. Repeated unchanged observations do
+not create spurious identity generations. Exhaustion never wraps into stale
+authority: the object becomes inactive and unusable until a fresh instance can
+be allocated. The instance counter also fails closed on exhaustion.
+
+Link-up alone grants no identity. Confirmation accepts only already validated
+slot/serial/slot replies with matching, available slot-1 PID `00e8` and a nonempty
+bounded serial. Other models/slots remain unsupported. A changed serial retires
+cached DPI; identical serial reappearance after link-down still requires a new
+generation. DPI is accepted only for the confirmed observation and within
+`1..50000` on each axis; it never changes pending application intent or persistence.
+A failed current confirmation makes the prior cache **unknown**, not confirmed
+down. A late malformed confirmation cannot invalidate a replacement generation.
+Failed transfers that never reach confirmation still require adapter invalidation.
+
+These are host cache guards, not firmware-atomic identity proof. Matching PID
+inventories cannot detect an unreported same-model swap between USB queries. A
+successful instantaneous token check is **not** a lease over later USB traffic.
+The future live adapter must establish serial stability, fence queries/settings
+on both sides of I/O, and verify identity/readback before reporting applied success.
+
+### Tests And Retained Red/Green Evidence
+
+`daemon/tests/test_dock_state.py` compiles the entire real state core/header plus
+the real bounded decoders. Fake kernel list/refcount/USB/HID/work primitives
+track lifetime ownership; pthread barriers exercise blocked callbacks and pending
+versus running work. No USB, kernel modules, service activation or sleep-based
+race timing is involved. GCC/Clang use `-Wall -Wextra -Werror`, ASan/UBSan and
+`-ftrivial-auto-var-init=pattern`.
+
+Each compiler passes **31 scenario cases** across seven harness sections:
+
+| Section | Cases | Main checks |
+| --- | ---: | --- |
+| References/subscription | 9 | Failed allocation, shared parent, distinct parents, both sibling detach orders, exclusive binding, eight simultaneous acquisitions |
+| Identity | 13 | Link versus live identity, serial replacement, unknown versus down, slot/model rejection, parse errors and cross-instance tokens |
+| Blocked notification | 2 | Tokens invalidated before waiting; HID pin retained through callback drain; other parents can acquire/release |
+| Final release/reacquire | 1 | Queued/running work cancellation without registry lock; new instance survives old-instance cleanup |
+| Requeue | 1 | Changes while callback runs are delivered by a later coalesced notification; old snapshots have stale tokens |
+| Deferred confirmation | 2 | Delayed valid/malformed results and DPI cannot alter same-serial reconnect or replacement after rebind |
+| Exhaustion | 3 | Invalidation, link transition and identity replacement fail closed at generation saturation; instance exhaustion rejected |
+
+The small scenario count includes many assertions and explicit interleavings;
+it is not an exhaustive scheduler exploration. Each compiler balances 31 state
+allocations and 38 work drains across the seven sections. Ten repeats pass with
+both compilers: 140 section executions, 620 scenario invocations. The earlier
+140,157-case protocol and 1,751-case accessory lifetime harnesses still pass.
+
+Red logs describe **new local draft issues**, not compat baseline regressions:
+
+- `phase3-state-first-harness.log`: generation saturation cleared identity but
+  failed to return overflow or deactivate the object.
+- `phase3-state-red-padding-exhaustion.log`: pattern initialization exposed copied
+  uninitialized serial-tail bytes; this serial assertion masks the later exhaustion
+  test in that run, so the first log is the exhaustion evidence.
+- `phase3-state-red-confirm-invalidation.log`: the initial API left a valid old
+  identity after malformed current confirmation, relying on future adapters to
+  invalidate it. The separate failure-path commit now does this inside the core.
+
+Both compiler variants reproduce the corresponding red assertions and pass with
+the final source. Initial `phase3-state-tests.json`, `phase3-state-stress.json`,
+and `phase3-state-kernel-builds.json` remain retained for `a936184f`; acceptance
+uses the separately named **final** reports for `460d54db`, not those earlier runs.
+
+### Validation And Remaining Attachment Gates
+
+| Check | Final result |
+| --- | --- |
+| Entry source run | 182 passed |
+| Complete isolated source suite | **184 passed, zero skips**, no tracebacks/ignored destructor exceptions |
+| Original compat focused suite | **55 passed**, independently re-run |
+| Shared-state harness | Both compilers pass all 31 cases and ten repeats |
+| Both kernel builds | All four modules build with `KCFLAGS='-Wall -Werror'`, current kernel Clang/`LLVM=1` and LTS GCC |
+| Quality checks | Project C/Python formatting, strict client/create-fake-device typing, pylint, bytecode and whitespace pass |
+| Metadata | All 276 fixtures/AppStream unchanged; README/udev PID checks pass |
+| Preservation | All pre-existing driver bodies, production daemon/client, metadata and packaging trees match this checkpoint's entry; baseline refs/tag unchanged |
+
+Built driver tree: `941643f50cf1ee0a8cc063c0999d4339b171abf4`. Both
+`7.2.10-1-cachyos` and `6.18.55-2-cachyos-lts` were rebuilt at the final source.
+The current-kernel notice remains Clang 23.1.1 versus 23.1.3; the LTS build has
+no warnings. Logs and hashes for all four modules per configuration are retained.
+
+Only the new core/test and accessory object link list changed. There are still
+**no probe, raw-event or sysfs callers** of the state core, no new bindings,
+notification files or dock capabilities. Real probe acquisition/unwind, interface
+role/open/close ownership, actual notification publication/draining, live serial
+stability, settings fencing, and firmware acceptance are next gates. This fake
+state harness does not substitute for source-derived probe/teardown integration
+tests or physical HID/USB workqueue acceptance. No install, load, daemon restart,
+hardware operation, implementation push or baseline promotion occurred.
+
+Artifacts remain under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-22/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase3-state-entry.json` | `411823f99d14a0487aae1f5fcc0d6e77f163649a5d437d1fb55430418d98e89f` |
+| `phase3-state-first-harness.log` | `b9f405176c42f028a71c67af18af4d3fc97129dab45974a948541e3161fcbb95` |
+| `phase3-state-red-padding-exhaustion.log` | `2211d241aaf149b3638f5fb8ce8b46da028237b174d7ccc79ab02c6d64b0fad7` |
+| `phase3-state-red-confirm-invalidation.log` | `1e5111e00c79af30890214aa5a0c11b9c8780263b637c06fe42d3f7521c1013f` |
+| `phase3-state-final-tests.json` | `90e27fb26b63b9cb0dd8cd215905ce94ac9b2cc02c1a293320aa79b74d014936` |
+| `phase3-state-final-kernel-builds.json` | `a6e8239e0936aefe299bac0882704fddf412839245c69a2405fd810aa330420d` |
+| `phase3-state-final-quality.json` | `581a1a88cf70384ad801988537cbdf91d8e01f6da4d9f550bb51a08a2e543d50` |
+| `phase3-state-final-generation.json` | `32c69438ff079455a6e88f2f37c6efc3cd08f8e7097009985adc7ba9edda1e0e` |
+| `phase3-state-final-stress.json` | `960afc9629f052dc08765fb3957342bc7f2ca99e249569c90b7dd61b96d42d36` |
+| `phase3-state-final-preserved-behavior.json` | `cd218336ca5bcb083364c4137bd40109b3a0765e95bbadabfa95eb89a72f27ec` |
+
 ## Outstanding Gates
 
-Remaining Phase 3 dock relay/shared-state/notification ownership and publication, public dock
+Remaining Phase 3 dock probe/interface/relay integration and notification publication, public dock
 transport/identity APIs, dock driver support,
 control-panel changes, candidate packages, and every physical acceptance scenario
 are pending. Current kernel compilation is not validation of the still-unwritten

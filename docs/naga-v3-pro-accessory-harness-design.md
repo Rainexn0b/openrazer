@@ -3,9 +3,11 @@
 Created as a Phase 2 design on 2026-10-20. Updated 2026-10-22: the existing
 accessory probe/sysfs/HID lifetime subset is implemented and validated at
 `0c9f4a73`; the standalone protocol core and its sanitized harness are validated at
-`a71c4a61`. Shared-state, active relay ownership, notification-work, and link
-identity rows below remain requirements for later Phase 3 work. No kernel modules
-were loaded and no physical acceptance is implied.
+`a71c4a61`. The dormant shared-state core is validated through `460d54db`, including
+reference ownership, host identity generations, and notification-work draining.
+Actual probe/interface attachment, userspace publication and live relay identity
+fencing remain requirements for later Phase 3 work. No kernel modules were loaded
+and no physical acceptance is implied.
 
 ## Source-Derived Harness
 
@@ -89,10 +91,37 @@ Each compiler passes 140,157 cases; ten repeated GCC/Clang runs pass as well.
 
 This core has no live callers. Slot inventory and serial syntax are not live model
 authorization, and a decoded DPI event does not prove the mouse model or link.
-Identity/generation validation, shared ownership, publication, callback-work
-draining and actual firmware framing remain pending. Continue to exercise the
+The dormant state core now uses these decoders but has no probe/sysfs callers
+itself. Publication, live query/settings identity fencing, and actual firmware
+framing remain pending. Continue to exercise the
 existing accessory lifetime harness and direct-device suite when these helpers
 are connected, preserving dock lighting and default input forwarding.
+
+## Internal Shared-State Harness
+
+`daemon/tests/test_dock_state.py` compiles the whole real state source/header and
+the real slot/serial/notification decoders against fake kernel primitives. It
+uses a controllable pending/running work model and pthread barriers, not sleeps.
+Each compiler passes 31 scenario cases, including simultaneous acquisition,
+sibling detach orders, independent physical parents, allocation failure, control
+subscription errors, stale/malformed identity results, unknown/down distinction,
+DPI invalidation, token exhaustion, blocked notifications, callback requeue,
+final-reference cancellation and acquisition of a fresh instance while an old
+one drains. Ten repeated GCC/Clang ASan/UBSan runs pass.
+
+The harness verifies USB/HID pins, exact reference balance, no parent-data
+overwrites, invalidation before callback waits, and no registry lock held across
+work drain. Pattern-initialized stack locals also detect a short serial's
+uninitialized trailing bytes. Failed current confirmation retires the cache;
+stale malformed confirmation cannot clear a replacement. Work only delivers
+coalesced observations in process context; it performs no RF or automatic queries.
+
+These tests accept the internal ownership contract, not real workqueue/HID/USB
+scheduling or the matrix's future probe attachment and actual notification files.
+The consumer must own a state reference through every call, quiesce producers
+before releasing it, and unbind before removing its attributes/HID resources.
+Control subscription is intentionally exclusive. No secondary-interface binding
+or userspace capability has been enabled by this checkpoint.
 
 ## Known Baseline Defects And Landing Policy
 
