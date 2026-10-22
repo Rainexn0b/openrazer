@@ -7,7 +7,7 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 220 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 252 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -23,9 +23,11 @@ and generated fixtures/AppStream remain byte-for-byte reproducible. Only the Doc
 Pro fixture intentionally gains the passive and verified-session files; other
 fixtures and production endpoint inventories remain unchanged. Phase 4 now has an
 explicit guarded daemon adapter and a strict, introspection-gated `transport_info`
-client property. Its capability remains false with all existing production
-profiles; none advertises the metadata endpoint. The 32 new boundary/client tests
-pass 25 repeated runs. These are source/software
+client property. An explicit worker-owned coordinator now publishes a metadata-only
+logical child, revalidates identity, and owns replacement/teardown/quarantine.
+Production event hooks remain closed: all existing physical profiles still lack
+the metadata endpoint. All 64 Phase 4 boundary/lifecycle tests pass 25 repeated
+runs. These are source/software
 results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
 compiler-version notice are retained in the validation record.
@@ -259,23 +261,35 @@ not a visual or effective-frequency measurement.
     guards and kernel serial/token binding (`21dc9b54`); no automatic caller yet.
     Physical directory pinning/initial dock-serial verification is a separate
     failure-path fix at `c69993bb`, including pathname-reuse regressions.
-  - [ ] Connect worker-owned discovery, child publication and parent/child teardown.
+  - [x] Worker-owned explicit discovery/publication and parent/child teardown at
+    `648273b1`, using shared claims, generations, rollback and quarantine.
+  - [ ] Wire production parent/notification events and added/removed signals;
+    no default discovery/activation path instantiates the coordinator yet.
 - [ ] Export explicit dock/child identity metadata and transport capabilities,
   preserving existing `getVidPid` semantics rather than disguising the dock as USB `00E8`.
   - [x] Selected metadata encoder, strict native client parser/property and
     private-bus owner-change tests (`eb09580d`). Production advertisement remains
     deferred; this does not enable any dock capability or change direct polling.
+  - [x] Metadata-only logical child service at `ab9016bf`, published only through
+    the explicit coordinator; no settings, polling-choice, power or lighting
+    endpoint is advertised. Existing physical profiles remain unchanged.
 - [ ] Fence identity changes and serialize exact-serial receiver handover. Do not
   remove another mouse, create duplicate D-Bus objects, or register stale children.
+  Exact-record parent/child fencing, replacement, serial collision rejection and
+  quarantine are tested. Receiver handover remains deferred; collisions never
+  remove/close a receiver or another dock.
 - [ ] Treat temporary I/O failures as unknown, not confirmed disconnection;
   propagate that distinction through kernel and daemon rather than masking errors as zero.
-  The explicit adapter preserves raw errors and distinguishes a validated passive
-  link-down; collection/lifecycle propagation remains to be implemented.
+  The explicit adapter/coordinator preserve raw errors, keep unknown children
+  registered but unavailable, and retire confirmed down/replacement. Production
+  event/signal propagation remains to be wired.
 - [ ] Preserve requested settings through unavailable restores; update observed
   polling from hardware and confirm writes before saving success. Handle DPI reports
   without unnecessary RF traffic or overwriting explicitly pending application intent.
-- [ ] Keep the dock's mode independent. A child's unsupported/no-op mode write
+- [x] Keep the dock's mode independent. A child's unsupported/no-op mode write
   must not masquerade as verified Naga software mode. Define an explicit capability/result.
+  The logical service returns `org.razer.Error.NotSupported` for both mouse mode
+  endpoints without issuing any dock/mouse command; metadata declares no mode control.
 - [ ] If pairing is included, use asynchronous scan/result/explicit-pair steps.
   Do not adopt the blocking `pairAnyNearbyMouse` convenience method. Scanning
   must be explicit, warn of input interruption, and never start automatically.
@@ -283,11 +297,12 @@ not a visual or effective-frequency measurement.
 **Exit:** isolated fake D-Bus/client tests prove discovery, replacement,
 handover, mode semantics, failed writes, persistence, and clean shutdown.
 
-Current Phase 4 checkpoint is the explicit transport boundary only, not that exit.
-The adapter requires worker dispatch outside collection locks and the D-Bus
-thread; no production caller has been wired yet. It does not publish children,
-handover a receiver, restore/persist settings, consume unversioned announced DPI,
-or advertise new server methods. Existing profiles retain their exact APIs.
+Current Phase 4 checkpoint includes the explicit worker-owned lifecycle and
+metadata-only child, not that exit. No existing production discovery path invokes
+them. Futures carry results, but daemon added/removed signals and notification
+scheduling remain unwired. Handover, async settings/persistence and announced-DPI
+policy remain pending. No setting restore, receiver monitor, pairing/scan or
+remapping is inherited; physical profiles retain their exact APIs.
 
 ### Phase 5: Naga Control Settings And Polling
 

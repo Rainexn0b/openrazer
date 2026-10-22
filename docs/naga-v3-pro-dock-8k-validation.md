@@ -1341,10 +1341,119 @@ Artifacts under
 | `phase4-boundary-final-mutation-reopen-root.log` | `49e6ce71da15b5c7682f5ecc5d26d0fa7f622179e191df9e72953c164ebb7d5a` |
 | `phase4-boundary-mutation-runner-draft.log` | `4f5346799c8eae571a238adeb3010f0d5122be60af5eb757b6be04b31447bfd1` |
 
+## Phase 4 Worker-Owned Registration And Logical Service
+
+Date: 2026-10-22. Status: **explicit coordinator/logical-service checkpoint**,
+not the full Phase 4 exit or production activation. Tested source:
+`ab9016bf93f47f574df7eaaaeb3cb4d4007cd8a7`, after entry `5d887d06`.
+Worker coordination is `648273b1`; the inert logical service is `ab9016bf`.
+All five changed files are new. Existing direct discovery, collection, lifecycle,
+hardware profiles and client implementation are byte-for-byte unchanged.
+
+### Registration And Ownership
+
+`misc/dock_lifecycle.py` takes the existing `DeviceLifecycle`/`DeviceCollection`.
+It uses their actual generation, claim and quarantine primitives, not a parallel
+serial registry. Explicit `refresh` requests return Futures and coalesce while
+one request is running; they do not start timers, automatic retries or a later
+query pass. All control I/O, factories, publication and draining run outside the
+collection lock. A worker stays owned through its Future callbacks; shutdown
+from such a callback is explicitly rejected rather than self/cross-joining.
+
+Each new child follows: verified kernel target → serial reservation → inert
+unpublished construction → complete target re-verification → D-Bus publication →
+live collection commit. Endpoints cannot become ready before that final commit.
+Parent/child cancellation and exact registration ownership fence construction,
+publication and replacement. A constructor cannot use its session prematurely.
+Existing serial owners, including receivers and quarantined constructors, are
+preserved on collision; no cooperative receiver handover is implemented yet.
+
+Unknown errors keep the existing registration/claim but disable readiness. A
+matching verified observation restores the same daemon generation. Confirmed
+down or a different kernel tuple retires only the old exact record and drains
+its resources before replacement. `detach` fences promptly and returns a Future
+for cleanup, without waiting under the collection lock. Failed cleanup callbacks
+and claims remain quarantined; replug cannot bypass prior ownership. Successful
+callbacks are not repeated with a failed unpublish. Blocking `close` drains on an
+external shutdown thread, before any shared daemon quarantine sweep, with no
+cleanup-time mouse queries.
+
+### Inert Service And Private-Bus Acceptance
+
+`dbus_services/dock.py` defines `DockNagaService`, not a physical `RazerDevice`
+profile. It inherits no original-receiver monitor, mode writes, effect sync,
+battery polling, restores or close-time queries. Cached metadata uses the actual
+collection identity; equal-looking stale records and unknown/closed registrations
+return `org.razer.Error.NotReady`. `getVidPid` remains physical `1532:00A4`, with
+logical `00E8` in typed transport metadata. The cached driver version must be
+supplied from trusted parent registration.
+
+Both mouse mode endpoints return `org.razer.Error.NotSupported` without I/O.
+Mode control, dedicated-macro/input ownership and remapping remain false.
+Settings, polling-choice, lighting and power methods are absent. This service is
+metadata-only, not a fully enabled Naga settings device or hardware acceptance.
+
+The tests publish the **actual service through the actual coordinator** using
+the pinned real adapter against temporary regular files, on an activation-free
+private bus. The public `RazerMouse` client validates metadata and sees unsupported
+mode semantics. Unknown/down/replacement changes exercise actual unpublication,
+readiness and new generations. A barrier blocks a discovery worker while a
+separate D-Bus ping succeeds, proving GLib dispatch is not waiting on that I/O.
+Fixture shutdown checks that workers, claims and quarantine all drain cleanly.
+
+There is still **no production activation/event hook**. Existing daemon startup,
+udev/sysfs event handling and physical profiles do not instantiate this manager
+or service. Added/removed signal delivery is not wired. A future event adapter
+must decide when to request a fresh pass after coalescing/unavailability and must
+coordinate teardown before the existing shared shutdown/quarantine logic. None
+of the tests queries host sysfs/HID, host udev, a desktop bus or connected devices.
+
+### Checks And Evidence
+
+| Check | Result |
+| --- | --- |
+| Entry / final isolated suite | 220 before work; **252 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original compat focused suite | **55 passed** independently |
+| New lifecycle/service tests | 25 scripted/barrier ownership tests, 3 inert-service tests, 4 actual private-bus/client tests |
+| Combined Phase 4 repeats | 25 runs of all 64 boundary/lifecycle tests: **1,600 unittest invocations**, all pass |
+| Quality | Project C/Python formatting, strict client/create-fake-device typing, pylint, bytecode and whitespace pass |
+| Physical APIs/profiles | All 276 endpoint/settings inventories unchanged; none advertises transport metadata |
+| Preservation | Driver, packaging, installed/generated metadata, physical profiles, existing discovery/collection/lifecycle and production client source unchanged |
+| Strict kernel builds | Existing Phase 3 evidence retained for the identical driver tree; no new build claimed for this Python-only change |
+
+The source manifest covers 451 source/script/fixture files. Driver tree remains
+`026ff958541880a26ca9a118c0147faa8d7d2cf2`. Named in-memory mutations that retain
+readiness on unknown state, skip target-change rejection, or omit quarantine
+registration fail their targeted tests. These experiments do not edit working
+files and are harness-sensitivity evidence, not compat defects. Temporary files
+and fake kernel primitives still do not prove USB scheduling, RF atomicity,
+effective polling frequency, visual effects or captured input semantics.
+
+**Next:** coordinated exact-serial receiver handover, async settings with
+requested-versus-observed persistence, production event/signal wiring and the
+announced-DPI policy. Phase 4 remains open. No user hardware validation is needed
+yet. Nothing was installed/loaded, no production daemon restarted, no pairing or
+scan issued, and no implementation pushed/promoted. Compat/v1 still resolve to
+`26b0eeb5`; package manifests/pins and Naga Control are untouched.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-22/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-lifecycle-entry.json` | `1ed2195ddd2b184ecdf1a1ceeac0b36a3f96e75e14d7a1e794aacfb3e60eb40f` |
+| `phase4-lifecycle-tests.json` | `9e359404d4719948c6bcbcf61570d3181555f68260e1b06cdc22e69d07d24972` |
+| `phase4-lifecycle-stress.json` | `26fd0490f66ce05623c8faca277ba3ea852870a2c3fde94f051c9d13619d0edb` |
+| `phase4-lifecycle-quality.json` | `b6e2300fb5525af64fdfa2aa23bcfb52a3f9a0b6da8a01ebe80b512a6d9882f7` |
+| `phase4-lifecycle-preservation.json` | `58b23bc9dbd7e5f9eddaf5e37f99ea7ad01b9f917041b24245404672e8228a66` |
+| `phase4-lifecycle-mutation-unknown-readiness.log` | `c1df6228fe25f8951fb81078b17468b59e469f7c0411fefc0abc97c837806c4b` |
+| `phase4-lifecycle-mutation-identity-recheck.log` | `cab2b7bacb97f77a5c46742eca90d74894088f5b218bd1d4fc2c5b9ab0890b89` |
+| `phase4-lifecycle-mutation-quarantine.log` | `fa351761d6524517860979086a4c6ae84d3e3bb1831b35f44eabb9cf1d8edefd` |
+
 ## Outstanding Gates
 
-Production transport API advertisement, daemon dock-child discovery/lifecycle,
-control-panel changes, candidate packages, and every physical acceptance scenario
+Production event/signal wiring and activation, coordinated receiver handover,
+async settings/persistence, control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers
 or physical firmware behavior. The package recipes' original 55-test manifests and Naga
 Control pins remain unchanged; coordinated candidate manifest/pin/installer work

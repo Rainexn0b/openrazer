@@ -23,7 +23,7 @@ different physical mouse or reuse an old operation.
 Keep existing endpoint names/signatures and physical `getVidPid` results.
 Do not report the child as USB `00E8` when its actual USB parent is `00A4`.
 
-The candidate will add an introspectable `razer.device.misc.getTransportInfo`
+The candidate logical-child service defines an introspectable `razer.device.misc.getTransportInfo`
 method returning `a{sv}`. Version 1 fields are:
 
 | Key | D-Bus value | Meaning |
@@ -54,12 +54,13 @@ unknown schemas fail closed. Results contain native Python values. Old proxies
 stay bound to their unique bus owner; a replacement owner with identical metadata
 still requires a fresh client, as exercised on an activation-free private bus.
 
-This checkpoint implements the selected encoder and client parser, **not
-production advertisement**. No physical device profile exports `getTransportInfo`
-yet; all existing production clients see the additive capability as false and
-the property raises `NotImplementedError`. The test-only service is not a device
-profile or evidence of hardware support. Mode/remapping flags describe the
-selected policy, not permission to bypass future route/capture acceptance gates.
+The selected encoder/client parser and metadata-only logical service are
+implemented, **not automatically activated**. No physical device profile exports
+`getTransportInfo`; all existing production clients still see the additive
+capability as false and the property raises `NotImplementedError`. Only explicit
+coordinator registration publishes the logical service; current activation is
+limited to fake tests. Mode/remapping flags describe the selected policy, not
+permission to bypass future route/capture acceptance gates.
 
 Use existing `getSupportedPollRates`/`supported_poll_rates` for supported choices.
 The baseline direct Naga profiles validate their fixed rate set but do not yet
@@ -268,9 +269,9 @@ mutate requested profile intent or observed settings caches.
 `retire()` is I/O-free and can fence work while collection bookkeeping is locked;
 `close()` retires and drains operations **outside** collection locks. All sysfs
 operations must run on owned workers, outside both the collection lock and D-Bus
-dispatch thread. Caller predicates must perform bookkeeping only. The future
-discovery/publication adapter must enforce these obligations, identity rechecks,
-serial claims, quarantine and cancellation before any production caller is added.
+dispatch thread. Caller predicates must perform bookkeeping only. The explicit
+worker-owned coordinator below enforces these obligations, identity rechecks,
+serial claims, quarantine and cancellation; production event wiring is still deferred.
 Constructing/binding/retiring/closing sessions does not query a mouse or change
 mode. No receiver monitor, pairing or scanning is inherited.
 
@@ -279,13 +280,54 @@ this adapter as an identity-bound current-DPI observation. Notification integrat
 and pending-intent policy remain separate work; it cannot authorize a child or
 override an application's pending DPI request.
 
+## Explicit Worker-Owned Child Registration
+
+`misc/dock_lifecycle.py` consumes the shared `DeviceLifecycle`/`DeviceCollection`,
+not a second serial map. `refresh(parent, path)` returns a Future and schedules
+all discovery/construction/publication work on an owned worker. Concurrent
+requests for that exact parent coalesce to the current result; there is no timer,
+automatic second pass, retry, pairing, scan or handover. A future production event
+adapter must decide when to request a fresh pass after a coalesced/unavailable
+result, rather than assuming that an event starts a later query automatically.
+
+The coordinator reserves the serial before constructing an unpublished, I/O-free
+service, then reverifies the complete kernel target before publishing it. Cached
+endpoints remain unavailable until the live collection commit is complete.
+Parent/child epochs and exact registration ownership fence every stage. A serial
+already owned by a receiver, another dock, a constructor or quarantine is rejected
+without removing/closing that owner. Cooperative receiver handover is separate work.
+
+Unknown observations keep an existing child registered and claimed but not ready;
+a subsequent matching verified target restores readiness without a new daemon
+generation. Confirmed down or a new kernel target retires the old child, detaches
+only its exact collection record, unpublishes/drains it, then permits replacement.
+Failed cleanup callbacks and serial claims remain quarantined; a replug cannot
+bypass that ownership barrier. Cleanup never queries a known-disconnected mouse.
+
+`detach(parent)` fences immediately under collection bookkeeping and returns a
+Future for cleanup. Slow factories, RF sessions, publication, cleanup and joins
+never hold the collection lock. Workers stay owned through Future callbacks.
+Blocking `close()` must run on an external shutdown thread, outside collection
+locks and coordinator workers, before the daemon's shared quarantine sweep.
+It drains all owned workers and retained resources without automatic RF traffic.
+
+`dbus_services/dock.py` supplies `DockNagaService`, not a physical `RazerDevice`
+subclass. The explicit coordinator alone publishes it. It has cached metadata
+and mode endpoints returning `org.razer.Error.NotSupported`, with no receiver
+monitor, restore, effect sync, power polling, input ownership or cleanup query.
+Driver version is supplied from trusted parent registration, not read on the
+D-Bus thread. Settings, lighting, polling-choice and power methods remain absent.
+Neither normal daemon startup nor any existing physical profile instantiates this
+coordinator/service; event/signal wiring and production activation remain gated.
+
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not
 by themselves implement any phase. Phase 2's internal direct-device lifecycle
-foundation is complete. Phase 4's explicit session boundary and strict metadata
-encoder/client parsing are implemented, but production discovery, public endpoint
-advertisement, handover, persistence and Phase 5 consumers remain unimplemented.
+foundation is complete. Phase 4's explicit session boundary, metadata parsing,
+worker-owned lifecycle and metadata-only logical service are implemented.
+Production event/signal wiring and activation, handover, async settings/persistence
+and Phase 5 consumers remain unimplemented.
 Type and lifecycle tests must accompany those integrations.
 No additional mouse profiles, pairing GUI, automatic scans, remote pins, package
 versions, or existing tags are changed by this decision.
