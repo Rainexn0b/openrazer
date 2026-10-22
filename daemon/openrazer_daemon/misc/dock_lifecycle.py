@@ -121,9 +121,10 @@ class DockLifecycle:
                 setattr(entry, attribute, None)
         return self._start_worker(entry, future, action, finished)
 
-    def _start_worker(self, entry, future, action, finished):
-        # Caller holds the shared lock; finished is bookkeeping only, also under
-        # that lock. Preserve ownership through completion/Future callbacks.
+    def _start_worker(self, entry, future, action, finished, released=None):
+        # Caller holds the shared lock. finished clears coalescing bookkeeping;
+        # released frees admission only after Future callbacks. Both are I/O-free
+        # and run under that lock, including thread construction/start failures.
         def run():
             result, error = None, None
             try:
@@ -143,10 +144,19 @@ class DockLifecycle:
                             future.set_exception(error)
                 finally:
                     with self.state.lock:
+                        if released is not None:
+                            released()
                         self._workers.discard(threading.current_thread())
                         self.state.workers.discard(threading.current_thread())
 
-        worker = threading.Thread(target=run, name='razer-dock-lifecycle', daemon=True)
+        try:
+            worker = threading.Thread(target=run, name='razer-dock-lifecycle', daemon=True)
+        except BaseException as error:
+            finished()
+            if released is not None:
+                released()
+            future.set_exception(error)
+            return future
         self._workers.add(worker)
         self.state.workers.add(worker)
         try:
@@ -155,6 +165,8 @@ class DockLifecycle:
             self._workers.discard(worker)
             self.state.workers.discard(worker)
             finished()
+            if released is not None:
+                released()
             future.set_exception(error)
         return future
 
@@ -308,9 +320,9 @@ class DockLifecycle:
             return self._failed(OSError(errno.EBUSY, 'Dock setting request queue is full'))
         child.setting_jobs += 1
 
-        def finished():
+        def released():
             child.setting_jobs -= 1
-        return self._start_worker(entry, Future(), action, finished)
+        return self._start_worker(entry, Future(), action, lambda: None, released)
 
     def read_setting(self, identity, setting):
         if not isinstance(setting, DockSetting):

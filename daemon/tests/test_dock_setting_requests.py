@@ -282,7 +282,54 @@ class DockSettingRequestTest(unittest.TestCase):
         self.assertEqual(self.store.requested(TARGET.serial, DockSetting.POLL_RATE).values, (8000,))
         self.assertFalse(any(operation == 'write' for operation, _, _ in self.io.calls))
         with self.lock:
+            workers = list(self.manager._workers)
+        for worker in workers:
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+        with self.lock:
             self.assertEqual(self.manager._parents[PARENT].child.setting_jobs, 0)
+
+    def test_admission_slot_is_retained_until_future_callbacks_finish(self):
+        entered, release = threading.Event(), threading.Event()
+        callback_entered, callback_release = threading.Event(), threading.Event()
+
+        def blocked(_data):
+            self.block(entered, release)
+            return payload((1000,))
+
+        def callback(_future):
+            self.block(callback_entered, callback_release)
+        self.io.up()
+        self.io.step('read', 'mouse_poll_rate', blocked)
+        self.io.up()
+        future = self.manager.read_setting(self.identity, DockSetting.POLL_RATE)
+        reads = []
+        over_admitted = False
+        try:
+            self.assertTrue(entered.wait(2))
+            future.add_done_callback(callback)
+            release.set()
+            self.assertTrue(callback_entered.wait(2))
+            with self.state.gate(PARENT + '/slot1'):
+                for _ in range(MAX_DOCK_SETTING_JOBS - 1):
+                    self.read_script((1000,))
+                    reads.append(self.manager.read_setting(self.identity, DockSetting.POLL_RATE))
+                rejected = self.manager.read_setting(self.identity, DockSetting.POLL_RATE)
+                over_admitted = not rejected.done()
+                if over_admitted:
+                    # Drain even a deliberately broken draft before reporting
+                    # the admission failure; do not leave scripted work behind.
+                    self.read_script((1000,))
+                    reads.append(rejected)
+                else:
+                    self.assert_error(rejected, errno.EBUSY)
+        finally:
+            release.set()
+            callback_release.set()
+        future.result(3)
+        for reading in reads:
+            reading.result(3)
+        self.assertFalse(over_admitted, 'Callback-held worker released its admission slot too early')
 
     def test_confirmed_down_after_write_retires_child_without_cleanup_query(self):
         self.io.up()
@@ -318,3 +365,15 @@ class DockSettingRequestTest(unittest.TestCase):
         self.assertTrue(result.pending)
         self.assertFalse(result.requested_persisted)
         self.assertEqual(self.io.calls, [])
+
+    def test_failed_worker_construction_releases_admission_and_keeps_pending_intent(self):
+        with patch('openrazer_daemon.misc.dock_lifecycle.threading.Thread', side_effect=RuntimeError('Cannot construct worker')):
+            future = self.manager.write_setting(self.identity, DockSetting.POLL_RATE, (8000,))
+        with self.assertRaisesRegex(RuntimeError, 'Cannot construct worker'):
+            future.result(3)
+        with self.lock:
+            self.assertEqual(self.manager._parents[PARENT].child.setting_jobs, 0)
+        self.assertTrue(self.manager.setting_snapshot(self.identity, DockSetting.POLL_RATE).pending)
+        self.assertEqual(self.io.calls, [])
+        self.write_script((8000,))
+        self.assertFalse(self.manager.restore_setting(self.identity, DockSetting.POLL_RATE).result(3).pending)
