@@ -90,6 +90,8 @@ declare -A files_metadata=(
     # Passive unknown placeholders; real cached reads return EAGAIN/ENODATA.
     ["mouse_connected"]="r;"
     ["mouse_reported_dpi"]="r;"
+    ["mouse_identity"]="r;"
+    ["mouse_poll_rate"]="rw;"
     ["poll_rate"]="rw;500"
     ["profile_led_blue"]="rw;0"
     ["profile_led_green"]="rw;0"

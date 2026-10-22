@@ -197,6 +197,10 @@ their own regressions; they are not presented as behavior-preserving refactors.
     Only the characterized interface-1/endpoint-`0x82` shape is newly matched;
     keyboard passthrough stays with generic HID. Resume invalidates the cache.
   - [ ] Establish serial stability across real queries and fence relay settings.
+    Candidate contract: on-demand slots/serial/slots/serial/slots verification,
+    per-exchange host-generation checks, and versioned serial/token-bound polling
+    writes. See the selected session contract; final checkpoint validation is
+    pending and no hardware result is implied.
 - [ ] Publish initialized state before sysfs; return actual probe errors and
   unwind attributes, HID ownership, queued work, and references on every failure.
   Do not copy the reference probe's free-and-return-zero failure path.

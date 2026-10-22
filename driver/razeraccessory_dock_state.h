@@ -95,5 +95,9 @@ int razer_dock_state_confirm(struct razer_dock_state *state, struct razer_dock_t
  * check alone does not authorize a later request or provide firmware atomicity.
  */
 int razer_dock_state_check(struct razer_dock_state *state, struct razer_dock_token token);
+/* Live-query gate, also requiring this control owner and a notification source.
+ * Unknown may be verified; explicit DOWN cannot trigger a mouse query.
+ */
+int razer_dock_state_route_check(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token);
 
 #endif

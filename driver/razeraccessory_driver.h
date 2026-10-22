@@ -65,6 +65,7 @@ struct razer_accessory_device {
     bool dock_control_bound;
     bool dock_source_bound;
     bool hw_opened;
+    bool dock_ready;
 };
 
 /*

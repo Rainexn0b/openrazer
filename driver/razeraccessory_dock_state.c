@@ -466,3 +466,20 @@ int razer_dock_state_check(struct razer_dock_state *state, struct razer_dock_tok
     spin_unlock_irqrestore(&state->lock, flags);
     return err;
 }
+
+int razer_dock_state_route_check(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token)
+{
+    unsigned long flags;
+    int err;
+
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_state_current(state, token);
+    if (!err && state->control != hdev)
+        err = -ENODEV;
+    if (!err && !state->source)
+        err = -EAGAIN;
+    if (!err && state->snapshot.link == RAZER_DOCK_LINK_DOWN)
+        err = -ENODEV;
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}

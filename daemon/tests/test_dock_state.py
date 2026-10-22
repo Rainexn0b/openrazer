@@ -42,6 +42,8 @@ typedef uint16_t __be16;
 #define IS_ERR(ptr) ((uintptr_t)(ptr) >= (uintptr_t)-4095)
 #define hid_to_usb_dev(hid) ((struct usb_device *)((hid)->dev.parent->parent))
 #define to_usb_interface(dev) ((struct usb_interface *)(dev))
+#define READ_ONCE(value) __atomic_load_n(&(value), __ATOMIC_RELAXED)
+#define WRITE_ONCE(value, data) __atomic_store_n(&(value), (data), __ATOMIC_RELAXED)
 
 struct binding;
 struct device;
@@ -89,6 +91,8 @@ typedef struct { pthread_mutex_t native; } spinlock_t;
 static _Thread_local int spin_depth, registry_depth;
 static _Thread_local bool teardown_thread;
 static struct mutex *registry_mutex, *watched_mutex;
+static void (*after_mutex_lock)(struct mutex *);
+static void (*before_mutex_unlock)(struct mutex *);
 static pthread_mutex_t barrier = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static bool reached_mutex, cancel_waiting, pause_work, work_paused, release_work;
@@ -109,9 +113,11 @@ static void mutex_lock(struct mutex *lock)
     }
     assert(pthread_mutex_lock(&lock->native) == 0);
     if (lock == registry_mutex) ++registry_depth;
+    if (after_mutex_lock) after_mutex_lock(lock);
 }
 static void mutex_unlock(struct mutex *lock)
 {
+    if (before_mutex_unlock) before_mutex_unlock(lock);
     if (lock == registry_mutex) --registry_depth;
     assert(pthread_mutex_unlock(&lock->native) == 0);
 }

@@ -53,7 +53,7 @@ struct binding {
 };
 static struct binding *bindings[8];
 static _Thread_local struct binding *alloc_owner;
-static int max_attributes;
+static int max_attributes, dock_attribute_count;
 static _Thread_local bool raw_callback;
 
 static void *dev_get_drvdata(struct device *dev) { return dev->driver_data; }
@@ -300,8 +300,9 @@ static void sysfs_notify(struct kobject *object, const char *directory, const ch
 {
     struct binding *b = object->device->binding;
     assert(!spin_depth && !registry_depth && !raw_callback && !directory);
-    int index = !strcmp(name, "mouse_connected") ? dev_attr_mouse_connected.index : dev_attr_mouse_reported_dpi.index;
-    assert(!strcmp(name, "mouse_connected") || !strcmp(name, "mouse_reported_dpi"));
+    int index = !strcmp(name, "mouse_connected") ? dev_attr_mouse_connected.index :
+                !strcmp(name, "mouse_identity") ? dev_attr_mouse_identity.index : dev_attr_mouse_reported_dpi.index;
+    assert(!strcmp(name, "mouse_connected") || !strcmp(name, "mouse_reported_dpi") || !strcmp(name, "mouse_identity"));
     assert(b->present[index]);
     check_callback_data(b);
     pthread_mutex_lock(&b->barrier);
@@ -414,6 +415,7 @@ static int run_case(unsigned short pid, int protocol, bool allocation_failure, i
         assert(razer_accessory_match(&b.hdev, false));
         assert(razer_accessory_resume(&b.hdev) == 0);
         if (pid == USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO) {
+            if (protocol == USB_INTERFACE_PROTOCOL_MOUSE) dock_attribute_count = b.created_count;
             b.alt.desc.bInterfaceNumber = 1;
             assert(!razer_accessory_match(&b.hdev, false));
             b.alt.desc.bInterfaceNumber = 0;
@@ -630,7 +632,7 @@ static void dock_attachment(void)
             assert(probe(first ? &source : &control) == 0);
             assert(probe(first ? &control : &source) == 0);
             assert(dock_for(&control) == dock_for(&source));
-            assert(control.create_calls == 16 && source.create_calls == 0);
+            assert(control.create_calls == dock_attribute_count && source.create_calls == 0);
             assert(control.open_calls == 0 && source.open_calls == 1 && source.opened);
             assert(!control.mode_calls && !source.mode_calls && atomic_load(&usb.dev.refs) == 2);
             check_unknown(&control);
@@ -736,7 +738,7 @@ static void dock_failures(void)
     /* Existing state acquisition cannot be an allocation failure; partial
      * publication removes only this failed controller's owned prefix.
      */
-    for (int position = 1; position <= 16; ++position) {
+    for (int position = 1; position <= dock_attribute_count; ++position) {
         for (int inherited = 0; inherited < 2; ++inherited) {
             struct usb_device usb = { .descriptor = { .idVendor = 0x1532, .idProduct = 0xa4 } };
             struct binding source, control; init_dock(&source, &usb, 1); init_dock(&control, &usb, 0);

@@ -16,6 +16,7 @@
 #include "razercommon.h"
 #include "razerchromacommon.h"
 #include "razeraccessory_dock_state.h"
+#include "razeraccessory_dock_session.h"
 
 /*
  * Version Information
@@ -2470,12 +2471,76 @@ static ssize_t razer_attr_read_mouse_reported_dpi(struct device *dev, struct dev
 static DEVICE_ATTR(mouse_connected,                        0440, razer_attr_read_mouse_connected,               NULL);
 static DEVICE_ATTR(mouse_reported_dpi,                     0440, razer_attr_read_mouse_reported_dpi,            NULL);
 
+static int razer_accessory_dock_ready(struct razer_accessory_device *device)
+{
+    if (!device || !device->dock || device->dock_role != RAZER_DOCK_INTERFACE_CONTROL)
+        return -ENODEV;
+    return READ_ONCE(device->dock_ready) ? 0 : -EAGAIN;
+}
+
+/* Coherent versioned identity, never the physical dock's serial/VID:PID.
+ * These are explicit on-demand queries, not probe/worker/cleanup RF traffic.
+ */
+static ssize_t razer_attr_read_mouse_identity(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_accessory_device *device = dev_get_drvdata(dev);
+    struct razer_dock_snapshot identity;
+    int err = razer_accessory_dock_ready(device);
+
+    if (err)
+        return err;
+    err = razer_dock_session_identity(device->hdev, &device->lock, device->dock, &identity);
+    if (err)
+        return err;
+    return sysfs_emit(buf, "1:%llu:%llu:1:00e8:%s\n",
+                      (unsigned long long)identity.token.instance,
+                      (unsigned long long)identity.token.generation, identity.serial);
+}
+
+static ssize_t razer_attr_read_mouse_poll_rate(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_accessory_device *device = dev_get_drvdata(dev);
+    struct razer_dock_snapshot identity;
+    u16 rate;
+    int err = razer_accessory_dock_ready(device);
+
+    if (err)
+        return err;
+    err = razer_dock_session_get_poll(device->hdev, &device->lock, device->dock, &identity, &rate);
+    if (err)
+        return err;
+    return sysfs_emit(buf, "1:%llu:%llu:1:00e8:%s:%u\n",
+                      (unsigned long long)identity.token.instance,
+                      (unsigned long long)identity.token.generation, identity.serial, rate);
+}
+
+static ssize_t razer_attr_write_mouse_poll_rate(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+    struct razer_accessory_device *device = dev_get_drvdata(dev);
+    struct razer_dock_poll_target target;
+    int err;
+
+    err = razer_dock_parse_poll_target(buf, count, &target);
+    if (!err)
+        err = razer_accessory_dock_ready(device);
+    if (!err)
+        err = razer_dock_session_set_poll(device->hdev, &device->lock, device->dock, &target);
+    if (err)
+        return err;
+    return count;
+}
+
+static DEVICE_ATTR(mouse_identity,                         0440, razer_attr_read_mouse_identity,                NULL);
+static DEVICE_ATTR(mouse_poll_rate,                        0660, razer_attr_read_mouse_poll_rate,               razer_attr_write_mouse_poll_rate);
+
 static void razer_accessory_dock_notify(struct hid_device *hdev, const struct razer_dock_snapshot *snapshot, unsigned int changes)
 {
     if (changes & RAZER_DOCK_CHANGE_LINK)
         sysfs_notify(&hdev->dev.kobj, NULL, "mouse_connected");
     if (changes & (RAZER_DOCK_CHANGE_DPI | RAZER_DOCK_CHANGE_IDENTITY))
         sysfs_notify(&hdev->dev.kobj, NULL, "mouse_reported_dpi");
+    if (changes & RAZER_DOCK_CHANGE_IDENTITY)
+        sysfs_notify(&hdev->dev.kobj, NULL, "mouse_identity");
 }
 
 static void razer_accessory_init(struct razer_accessory_device *dev, struct usb_interface *intf, struct hid_device *hdev)
@@ -2607,6 +2672,8 @@ static void razer_accessory_remove_device_files(struct hid_device *hdev)
 static void razer_accessory_cleanup(struct hid_device *hdev, bool started)
 {
     struct razer_accessory_device *dev = hid_get_drvdata(hdev);
+
+    WRITE_ONCE(dev->dock_ready, false);
 
     /* Close producer/subscriber gates before removing files or stopping HID.
      * Keep the state reference and private pointer until all raw/readers drain.
@@ -2854,6 +2921,8 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
         case USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO:
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_connected);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_reported_dpi);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_identity);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_poll_rate);
             err = razer_dock_state_bind(dev->dock, hdev, razer_accessory_dock_notify);
             if (err)
                 goto exit_remove;
@@ -2930,6 +2999,7 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
         dev->hw_opened = true;
     }
 
+    WRITE_ONCE(dev->dock_ready, true);
     usb_disable_autosuspend(usb_dev);
 
     return 0;

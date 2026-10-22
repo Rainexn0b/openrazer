@@ -25,6 +25,11 @@ enum razer_dock_poll_family {
     RAZER_DOCK_POLL_PLAIN,
 };
 
+struct razer_dock_guard {
+    int (*check)(void *context);
+    void *context;
+};
+
 enum razer_dock_link {
     RAZER_DOCK_LINK_UNKNOWN = -1,
     RAZER_DOCK_LINK_DOWN,
@@ -83,8 +88,12 @@ int razer_dock_set_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 ra
  * mutex used by accessory I/O for the entire operation. These do not establish
  * identity/lifetime authority; existing locking wrappers above retain policy.
  */
-int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported);
-int razer_dock_get_poll_rate_locked(struct hid_device *hdev, u16 *rate);
-int razer_dock_set_poll_rate_locked(struct hid_device *hdev, u16 rate);
+/* Optional guard runs before AND after every exchange, including fallback and
+ * write readback. NULL retains the old internal protocol-only policy.
+ */
+int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported, const struct razer_dock_guard *guard);
+int razer_dock_get_poll_rate_locked(struct hid_device *hdev, u16 *rate, const struct razer_dock_guard *guard);
+int razer_dock_set_poll_rate_locked(struct hid_device *hdev, u16 rate, const struct razer_dock_guard *guard);
+bool razer_dock_poll_rate_supported(u16 rate);
 
 #endif

@@ -94,7 +94,8 @@ or RF commands**:
   supported Naga route.
 - `mouse_reported_dpi`: `x:y\n` only for a confirmed identity's valid cached DPI;
   otherwise `ENODATA`. The current probe does not query/confirm identity, so
-  ordinary bring-up leaves this unavailable until a later validated-query adapter.
+  ordinary bring-up leaves this unavailable until an explicit verified identity
+  query as described below.
 
 Notifications run in work context. Source loss, resume/reset-resume, and control
 detach invalidate observations without querying a disconnected mouse. An
@@ -104,6 +105,58 @@ rates, authorize remapping/settings, or replace live serial/generation checks.
 The generated fake files use empty unknown placeholders; ordinary files cannot
 model the kernel's `EAGAIN`/`ENODATA` read errors and must not be mistaken for a
 confirmed disconnection.
+
+## On-Demand Kernel Identity And Polling Sessions
+
+The candidate adds two control-interface files. These are local kernel contracts,
+not new D-Bus capabilities or physical acceptance evidence:
+
+| File | Mode | Version 1 text |
+| --- | --- | --- |
+| `mouse_identity` | `0440` | `1:instance:generation:1:00e8:SERIAL\n` |
+| `mouse_poll_rate` | `0660` | `1:instance:generation:1:00e8:SERIAL:RATE\n` for both read and write |
+
+The fourth field is slot `1`, not a second schema version. PID `00e8` is logical;
+the physical USB ancestor remains `1532:00a4`. Serial is nonempty, at most 22
+uppercase alphanumeric bytes. Instance/generation are nonzero canonical decimal
+kernel **module-lifetime** cache guards, not persistent identifiers or the future
+daemon's public generation. Consumers must discard them on device/module/bus-owner
+lifetime changes and retain their independent parent/serial/daemon route fencing.
+
+Reads perform explicit serialized verification:
+`slots → serial → slots → serial → slots`. Every slot observation must recognize
+available slot-1 `00e8`; the two serial reads must agree. Unknown/offline/other
+models stop before further relay traffic. An explicit cached link-down or absent
+notification source prevents queries. No probe, notification, resume or cleanup
+path starts a query, scan or pairing operation.
+
+Polling reads verify identity before and after reading the observed rate and
+return the identity with that rate. Callers must match this tuple to their
+existing child; they cannot silently adopt a different serial. Supported writes
+are exactly `125, 500, 1000, 2000, 4000, 8000`. A write must supply the previously
+verified tuple plus the requested rate; a bare number, wrong slot/PID, noncanonical
+number, stale token or mismatched serial fails closed. A single terminal LF is
+optional for writes. Parsing failures do no I/O and cannot select a default rate.
+
+The physical command mutex covers the whole session. The route is checked before
+and after every exchange, including plain fallback and readback; it is not
+re-captured after waiting on that mutex. A write requires matching live identity
+before the command, exact same-family poll readback, and matching live identity
+afterward. Plain fallback requires a validated device-unsupported reply, never a
+USB errno, malformed response, busy result or retired route.
+
+Failed verification makes the current observation unknown while preserving an
+explicit newer link-down/replacement. Invalid requested targets do not clear a
+valid unrelated cached identity. A failure after a write may mean the physical
+write took effect: it is **unconfirmed**, not persistable success, and triggers no
+automatic rewrite, retry or rollback. Finite USB queries are not firmware-atomic
+serial addressing; an unreported same-model swap between messages cannot be
+eliminated by these host checks. Hardware acceptance remains mandatory.
+
+These operations use several 31 ms RF waits plus bounded USB timeouts. Future
+daemon callers must run them outside collection locks/the D-Bus dispatch thread,
+not as automatic activity polling. Fake files are empty placeholders and do not
+implement the kernel's validation, errors, session timing or write semantics.
 
 ## Adoption And Scope Boundaries
 
