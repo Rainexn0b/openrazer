@@ -68,13 +68,17 @@ class DockLifecycle:
                     and self._parents.get(entry.identity.route.device_id) is entry
                     and self.collection.is_current(entry.identity))
 
-    def _ready(self, entry, child):
+    def _owned(self, entry, child):
         with self.state.lock:
             if (self._parent_current(entry) and entry.child is child and not child.retired
-                    and self.state.current(child.epoch) and child.epoch.published and child.available
+                    and self.state.current(child.epoch) and child.epoch.published
                     and child.identity is not None and self.collection.is_current(child.identity)):
                 return child.identity
             return None
+
+    def _ready(self, entry, child):
+        with self.state.lock:
+            return self._owned(entry, child) if child.available else None
 
     def _check(self, entry):
         if not self._parent_current(entry):
@@ -102,6 +106,14 @@ class DockLifecycle:
         future = Future()
         setattr(entry, attribute, future)
 
+        def finished():
+            if getattr(entry, attribute) is future:
+                setattr(entry, attribute, None)
+        return self._start_worker(entry, future, action, finished)
+
+    def _start_worker(self, entry, future, action, finished):
+        # Caller holds the shared lock; finished is bookkeeping only, also under
+        # that lock. Preserve ownership through completion/Future callbacks.
         def run():
             result, error = None, None
             try:
@@ -112,8 +124,7 @@ class DockLifecycle:
                 error = caught
             finally:
                 with self.state.lock:
-                    if getattr(entry, attribute) is future:
-                        setattr(entry, attribute, None)
+                    finished()
                 try:
                     if not future.cancelled():
                         if error is None:
@@ -133,7 +144,7 @@ class DockLifecycle:
         except BaseException as error:
             self._workers.discard(worker)
             self.state.workers.discard(worker)
-            setattr(entry, attribute, None)
+            finished()
             future.set_exception(error)
         return future
 
