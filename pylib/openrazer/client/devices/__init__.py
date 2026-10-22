@@ -5,6 +5,7 @@ import dbus as _dbus  # type: ignore
 from openrazer.client.fx import RazerFX as _RazerFX
 from xml.etree import ElementTree as _ET
 from openrazer.client.macro import RazerMacro as _RazerMacro
+from openrazer.client.transport import TransportInfo, parse_transport_info as _parse_transport_info
 
 
 class RazerDevice(object):
@@ -46,6 +47,7 @@ class RazerDevice(object):
             'type': True,
             'firmware_version': True,
             'serial': True,
+            'transport_info': self._has_feature('razer.device.misc', 'getTransportInfo'),
             'brightness': self._has_feature('razer.device.lighting.brightness'),
 
             'battery': self._has_feature('razer.device.power', 'getBattery'),
@@ -254,6 +256,18 @@ class RazerDevice(object):
             self._dbus_interfaces['profile_led'] = _dbus.Interface(self._dbus, "razer.device.lighting.profile_led")
         if self.has('scroll_mode') or self.has('scroll_acceleration') or self.has('scroll_smart_reel'):
             self._dbus_interfaces['scroll'] = _dbus.Interface(self._dbus, "razer.device.scroll")
+
+    @property
+    def transport_info(self) -> TransportInfo:
+        """Validated native metadata, or NotImplementedError on older daemons.
+
+        A generation is scoped to one daemon bus owner; it is not authorization
+        across daemon restarts or permission to grab dock input. Never guessed
+        from getVidPid/display names, and deliberately not cached.
+        """
+        if not self.has('transport_info'):
+            raise NotImplementedError()
+        return _parse_transport_info(self._dbus_interfaces['device'].getTransportInfo(), self._serial, (int(self._vid), int(self._pid)))
 
     def _get_available_features(self) -> dict[str, list[str]]:
         introspect_interface = _dbus.Interface(self._dbus, 'org.freedesktop.DBus.Introspectable')
