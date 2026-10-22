@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Internal Dock Pro ownership/observation core. No probe or sysfs callers yet. */
+/* Internal Dock Pro ownership/observation core. No relay settings authorization. */
 
 #include <linux/err.h>
 #include <linux/hid.h>
@@ -27,12 +27,40 @@ struct razer_dock_state {
     struct mutex lifecycle;
     struct mutex notify_lock;
     struct hid_device *control;
+    struct hid_device *source;
     razer_dock_notify_fn notify;
 };
 
 static LIST_HEAD(razer_dock_states);
 static DEFINE_MUTEX(razer_dock_states_lock);
 static u64 razer_dock_next_instance;
+
+enum razer_dock_interface razer_dock_interface_role(struct hid_device *hdev)
+{
+    struct usb_device *usb;
+    struct usb_interface *intf;
+    struct usb_host_interface *alt;
+
+    if (!hdev || hdev->bus != BUS_USB || !hdev->dev.parent || !hdev->dev.parent->parent)
+        return RAZER_DOCK_INTERFACE_NONE;
+    usb = hid_to_usb_dev(hdev);
+    if (le16_to_cpu(usb->descriptor.idVendor) != USB_VENDOR_ID_RAZER ||
+        le16_to_cpu(usb->descriptor.idProduct) != USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO)
+        return RAZER_DOCK_INTERFACE_NONE;
+    intf = to_usb_interface(hdev->dev.parent);
+    alt = intf->cur_altsetting;
+    if (!alt)
+        return RAZER_DOCK_INTERFACE_NONE;
+    if (alt->desc.bInterfaceNumber == 0 && alt->desc.bInterfaceProtocol == USB_INTERFACE_PROTOCOL_MOUSE)
+        return RAZER_DOCK_INTERFACE_CONTROL;
+    /* Reference route: interface 1, interrupt IN 0x82. Do not broadly claim
+     * siblings or keyboard passthrough interface 2 based on the PID alone.
+     */
+    if (alt->desc.bInterfaceNumber == 1 && alt->desc.bNumEndpoints == 1 && alt->endpoint &&
+        alt->endpoint[0].desc.bEndpointAddress == 0x82 && usb_endpoint_is_int_in(&alt->endpoint[0].desc))
+        return RAZER_DOCK_INTERFACE_NOTIFICATION;
+    return RAZER_DOCK_INTERFACE_NONE;
+}
 
 static void razer_dock_state_work(struct work_struct *work)
 {
@@ -178,6 +206,10 @@ void razer_dock_state_put(struct razer_dock_state *state)
         return;
 
     mutex_lock(&state->lifecycle);
+    if (state->source) {
+        put_device(&state->source->dev);
+        state->source = NULL;
+    }
     razer_dock_state_unbind_locked(state);
     mutex_unlock(&state->lifecycle);
     usb_put_dev(state->usb);
@@ -186,7 +218,6 @@ void razer_dock_state_put(struct razer_dock_state *state)
 
 int razer_dock_state_bind(struct razer_dock_state *state, struct hid_device *hdev, razer_dock_notify_fn notify)
 {
-    struct usb_interface *intf;
     unsigned long flags;
     int err = 0;
 
@@ -194,9 +225,7 @@ int razer_dock_state_bind(struct razer_dock_state *state, struct hid_device *hde
         return -EINVAL;
     if (hdev->bus != BUS_USB || !hdev->dev.parent || !hdev->dev.parent->parent || hid_to_usb_dev(hdev) != state->usb)
         return -ENODEV;
-    intf = to_usb_interface(hdev->dev.parent);
-    if (intf->cur_altsetting->desc.bInterfaceNumber != 0 ||
-        intf->cur_altsetting->desc.bInterfaceProtocol != USB_INTERFACE_PROTOCOL_MOUSE)
+    if (razer_dock_interface_role(hdev) != RAZER_DOCK_INTERFACE_CONTROL)
         return -EOPNOTSUPP;
 
     mutex_lock(&state->lifecycle);
@@ -260,40 +289,108 @@ int razer_dock_state_invalidate(struct razer_dock_state *state, struct razer_doc
     return err;
 }
 
+static int razer_dock_state_apply(struct razer_dock_state *state, struct razer_dock_token token, const struct razer_dock_event *event)
+{
+    struct razer_dock_snapshot *snapshot = &state->snapshot;
+    int err = razer_dock_state_current(state, token);
+
+    if (err)
+        return err;
+    if (event->type == RAZER_DOCK_EVENT_LINK) {
+        if (snapshot->link != event->value.link) {
+            err = razer_dock_state_retire(state);
+            if (err)
+                return err;
+            snapshot->link = event->value.link;
+            razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+            err = 1;
+        }
+    } else if (!snapshot->identity_valid || snapshot->link != RAZER_DOCK_LINK_UP) {
+        err = -ENODATA;
+    } else if (!event->value.dpi.x || !event->value.dpi.y || event->value.dpi.x > 50000 || event->value.dpi.y > 50000) {
+        err = -ERANGE;
+    } else if (!snapshot->dpi_valid || snapshot->dpi_x != event->value.dpi.x || snapshot->dpi_y != event->value.dpi.y) {
+        snapshot->dpi_x = event->value.dpi.x;
+        snapshot->dpi_y = event->value.dpi.y;
+        snapshot->dpi_valid = true;
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_DPI);
+        err = 1;
+    }
+    return err;
+}
+
 int razer_dock_state_report(struct razer_dock_state *state, struct razer_dock_token token, const u8 *data, size_t size)
 {
     struct razer_dock_event event;
-    struct razer_dock_snapshot *snapshot = &state->snapshot;
     unsigned long flags;
     int err = razer_dock_decode_notification(data, size, &event);
 
     if (err <= 0)
         return err;
     spin_lock_irqsave(&state->lock, flags);
-    err = razer_dock_state_current(state, token);
-    if (err)
-        goto out;
-    if (event.type == RAZER_DOCK_EVENT_LINK) {
-        if (snapshot->link != event.value.link) {
-            err = razer_dock_state_retire(state);
-            if (err)
-                goto out;
-            snapshot->link = event.value.link;
-            razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
-            err = 1;
-        }
-    } else if (!snapshot->identity_valid || snapshot->link != RAZER_DOCK_LINK_UP) {
-        err = -ENODATA;
-    } else if (!event.value.dpi.x || !event.value.dpi.y || event.value.dpi.x > 50000 || event.value.dpi.y > 50000) {
-        err = -ERANGE;
-    } else if (!snapshot->dpi_valid || snapshot->dpi_x != event.value.dpi.x || snapshot->dpi_y != event.value.dpi.y) {
-        snapshot->dpi_x = event.value.dpi.x;
-        snapshot->dpi_y = event.value.dpi.y;
-        snapshot->dpi_valid = true;
-        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_DPI);
-        err = 1;
+    err = razer_dock_state_apply(state, token, &event);
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+int razer_dock_state_source_bind(struct razer_dock_state *state, struct hid_device *hdev)
+{
+    unsigned long flags;
+    int err = 0;
+
+    if (razer_dock_interface_role(hdev) != RAZER_DOCK_INTERFACE_NOTIFICATION || hid_to_usb_dev(hdev) != state->usb)
+        return -ENODEV;
+    mutex_lock(&state->lifecycle);
+    spin_lock_irqsave(&state->lock, flags);
+    if (state->source) {
+        err = -EBUSY;
+    } else if (state->snapshot.token.generation >= U64_MAX - 1) {
+        err = -EOVERFLOW;
+    } else {
+        get_device(&hdev->dev);
+        state->source = hdev;
+        err = razer_dock_state_retire(state);
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
     }
-out:
+    spin_unlock_irqrestore(&state->lock, flags);
+    mutex_unlock(&state->lifecycle);
+    return err;
+}
+
+int razer_dock_state_source_unbind(struct razer_dock_state *state, struct hid_device *hdev)
+{
+    unsigned long flags;
+    int err = 0;
+
+    mutex_lock(&state->lifecycle);
+    spin_lock_irqsave(&state->lock, flags);
+    if (!hdev || state->source != hdev) {
+        err = -ENOENT;
+    } else {
+        state->source = NULL;
+        razer_dock_state_retire(state);
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+    }
+    spin_unlock_irqrestore(&state->lock, flags);
+    if (!err)
+        put_device(&hdev->dev);
+    mutex_unlock(&state->lifecycle);
+    return err;
+}
+
+int razer_dock_state_source_report(struct razer_dock_state *state, struct hid_device *hdev, const u8 *data, size_t size)
+{
+    struct razer_dock_event event;
+    unsigned long flags;
+    int err = razer_dock_decode_notification(data, size, &event);
+
+    if (err <= 0)
+        return err;
+    spin_lock_irqsave(&state->lock, flags);
+    if (!hdev || state->source != hdev)
+        err = -ENODEV;
+    else
+        err = razer_dock_state_apply(state, state->snapshot.token, &event);
     spin_unlock_irqrestore(&state->lock, flags);
     return err;
 }

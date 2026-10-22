@@ -10,10 +10,12 @@
 #include <linux/usb/input.h>
 #include <linux/hid.h>
 #include <linux/random.h>
+#include <linux/err.h>
 
 #include "razeraccessory_driver.h"
 #include "razercommon.h"
 #include "razerchromacommon.h"
+#include "razeraccessory_dock_state.h"
 
 /*
  * Version Information
@@ -2436,6 +2438,46 @@ static DEVICE_ATTR(channel6_led_brightness,                 0660, razer_attr_rea
 
 static DEVICE_ATTR(is_mug_present,                          0440, razer_attr_read_is_mug_present,                 NULL);
 
+/* Passive link observation only. Unknown is not a confirmed disconnection or
+ * permission to register a logical mouse. No heartbeat, pairing or RF traffic.
+ */
+static ssize_t razer_attr_read_mouse_connected(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_accessory_device *device = dev_get_drvdata(dev);
+    struct razer_dock_snapshot snapshot;
+
+    if (!device || !device->dock)
+        return -ENODEV;
+    razer_dock_state_snapshot(device->dock, &snapshot);
+    if (!snapshot.active || snapshot.link == RAZER_DOCK_LINK_UNKNOWN)
+        return -EAGAIN;
+    return sysfs_emit(buf, "%u\n", snapshot.link == RAZER_DOCK_LINK_UP);
+}
+
+static ssize_t razer_attr_read_mouse_reported_dpi(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_accessory_device *device = dev_get_drvdata(dev);
+    struct razer_dock_snapshot snapshot;
+
+    if (!device || !device->dock)
+        return -ENODEV;
+    razer_dock_state_snapshot(device->dock, &snapshot);
+    if (!snapshot.active || !snapshot.identity_valid || !snapshot.dpi_valid)
+        return -ENODATA;
+    return sysfs_emit(buf, "%u:%u\n", snapshot.dpi_x, snapshot.dpi_y);
+}
+
+static DEVICE_ATTR(mouse_connected,                        0440, razer_attr_read_mouse_connected,               NULL);
+static DEVICE_ATTR(mouse_reported_dpi,                     0440, razer_attr_read_mouse_reported_dpi,            NULL);
+
+static void razer_accessory_dock_notify(struct hid_device *hdev, const struct razer_dock_snapshot *snapshot, unsigned int changes)
+{
+    if (changes & RAZER_DOCK_CHANGE_LINK)
+        sysfs_notify(&hdev->dev.kobj, NULL, "mouse_connected");
+    if (changes & (RAZER_DOCK_CHANGE_DPI | RAZER_DOCK_CHANGE_IDENTITY))
+        sysfs_notify(&hdev->dev.kobj, NULL, "mouse_reported_dpi");
+}
+
 static void razer_accessory_init(struct razer_accessory_device *dev, struct usb_interface *intf, struct hid_device *hdev)
 {
     struct usb_device *usb_dev = interface_to_usbdev(intf);
@@ -2449,6 +2491,7 @@ static void razer_accessory_init(struct razer_accessory_device *dev, struct usb_
     dev->usb_vid = usb_dev->descriptor.idVendor;
     dev->usb_pid = usb_dev->descriptor.idProduct;
     dev->usb_interface_protocol = intf->cur_altsetting->desc.bInterfaceProtocol;
+    dev->dock_role = razer_dock_interface_role(hdev);
 
     // Get a "random" integer
     get_random_bytes(&rand_serial, sizeof(unsigned int));
@@ -2511,6 +2554,10 @@ static bool razer_accessory_match(struct hid_device *hdev, bool ignore_special_d
     struct usb_interface *intf = to_usb_interface(hdev->dev.parent);
     struct usb_device *usb_dev = interface_to_usbdev(intf);
 
+    if (usb_dev->descriptor.idProduct == USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO)
+        return intf->cur_altsetting->desc.bInterfaceNumber == 0 ||
+               razer_dock_interface_role(hdev) == RAZER_DOCK_INTERFACE_NOTIFICATION;
+
     switch (usb_dev->descriptor.idProduct) {
     case USB_DEVICE_ID_RAZER_FIREFLY_V2:
     case USB_DEVICE_ID_RAZER_FIREFLY_V2_PRO:
@@ -2519,7 +2566,6 @@ static bool razer_accessory_match(struct hid_device *hdev, bool ignore_special_d
     case USB_DEVICE_ID_RAZER_MOUSE_BUNGEE_V3_CHROMA:
     case USB_DEVICE_ID_RAZER_BASE_STATION_V2_CHROMA:
     case USB_DEVICE_ID_RAZER_CHARGING_PAD_CHROMA:
-    case USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO:
     case USB_DEVICE_ID_RAZER_CHROMA_ADDRESSABLE_RGB_CONTROLLER:
     case USB_DEVICE_ID_RAZER_LAPTOP_STAND_CHROMA_V2:
     case USB_DEVICE_ID_RAZER_LIANLI_O11_DYNAMIC:
@@ -2558,6 +2604,34 @@ static void razer_accessory_remove_device_files(struct hid_device *hdev)
         device_remove_file(&hdev->dev, dev->attributes[--dev->num_attributes]);
 }
 
+static void razer_accessory_cleanup(struct hid_device *hdev, bool started)
+{
+    struct razer_accessory_device *dev = hid_get_drvdata(hdev);
+
+    /* Close producer/subscriber gates before removing files or stopping HID.
+     * Keep the state reference and private pointer until all raw/readers drain.
+     */
+    if (dev->dock_source_bound) {
+        razer_dock_state_source_unbind(dev->dock, hdev);
+        dev->dock_source_bound = false;
+    }
+    if (dev->dock_control_bound) {
+        razer_dock_state_unbind(dev->dock, hdev);
+        dev->dock_control_bound = false;
+    }
+    razer_accessory_remove_device_files(hdev);
+    if (dev->hw_opened) {
+        hid_hw_close(hdev);
+        dev->hw_opened = false;
+    }
+    if (started)
+        hid_hw_stop(hdev);
+    razer_dock_state_put(dev->dock);
+    dev->dock = NULL;
+    hid_set_drvdata(hdev, NULL);
+    kfree(dev);
+}
+
 /* Preserve the real creation error; the shared macro discards it. */
 #undef CREATE_DEVICE_FILE
 #define CREATE_DEVICE_FILE(device, attr) \
@@ -2576,6 +2650,7 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
     struct usb_interface *intf = to_usb_interface(hdev->dev.parent);
     struct usb_device *usb_dev = interface_to_usbdev(intf);
     struct razer_accessory_device *dev = NULL;
+    bool started = false;
     int err;
 
     dev = kzalloc_obj(*dev);
@@ -2587,6 +2662,14 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
     // Init data
     razer_accessory_init(dev, intf, hdev);
     hid_set_drvdata(hdev, dev);
+    if (dev->dock_role != RAZER_DOCK_INTERFACE_NONE) {
+        dev->dock = razer_dock_state_get(usb_dev);
+        if (IS_ERR(dev->dock)) {
+            err = PTR_ERR(dev->dock);
+            dev->dock = NULL;
+            goto exit_remove;
+        }
+    }
 
     switch(usb_dev->descriptor.idProduct) {
     case USB_DEVICE_ID_RAZER_CORE:
@@ -2627,7 +2710,8 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
         break;
     }
 
-    if(dev->usb_interface_protocol == expected_protocol) {
+    if(dev->usb_interface_protocol == expected_protocol &&
+       (dev->usb_pid != USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO || dev->dock_role == RAZER_DOCK_INTERFACE_CONTROL)) {
         switch (usb_dev->descriptor.idProduct) {
         case USB_DEVICE_ID_RAZER_FIREFLY_HYPERFLUX:
         case USB_DEVICE_ID_RAZER_FIREFLY_V2:
@@ -2766,6 +2850,17 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
             break;
         }
 
+        switch (usb_dev->descriptor.idProduct) {
+        case USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO:
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_connected);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_reported_dpi);
+            err = razer_dock_state_bind(dev->dock, hdev, razer_accessory_dock_notify);
+            if (err)
+                goto exit_remove;
+            dev->dock_control_bound = true;
+            break;
+        }
+
         switch(usb_dev->descriptor.idProduct) {
         case USB_DEVICE_ID_RAZER_KRAKEN_KITTY_EDITION:
         case USB_DEVICE_ID_RAZER_THUNDERBOLT_4_DOCK_CHROMA:
@@ -2819,15 +2914,28 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
         hid_err(hdev, "hw start failed: %d\n", err);
         goto exit_remove;
     }
+    started = true;
+
+    if (dev->dock_role == RAZER_DOCK_INTERFACE_NOTIFICATION) {
+        err = razer_dock_state_source_bind(dev->dock, hdev);
+        if (err)
+            goto exit_remove;
+        dev->dock_source_bound = true;
+        /* Keep only the notification interrupt pipe polling without a user
+         * evdev opener. Open failure is a failed probe, not silent stale state.
+         */
+        err = hid_hw_open(hdev);
+        if (err)
+            goto exit_remove;
+        dev->hw_opened = true;
+    }
 
     usb_disable_autosuspend(usb_dev);
 
     return 0;
 
 exit_remove:
-    razer_accessory_remove_device_files(hdev);
-    hid_set_drvdata(hdev, NULL);
-    kfree(dev);
+    razer_accessory_cleanup(hdev, started);
     return err;
 }
 
@@ -2843,11 +2951,7 @@ static void razer_accessory_disconnect(struct hid_device *hdev)
     if (!dev)
         return;
 
-    razer_accessory_remove_device_files(hdev);
-    /* Stop/drain raw and input callbacks while their private state still exists. */
-    hid_hw_stop(hdev);
-    hid_set_drvdata(hdev, NULL);
-    kfree(dev);
+    razer_accessory_cleanup(hdev, true);
     hid_info(hdev, "Razer Device disconnected\n");
 }
 
@@ -2866,7 +2970,13 @@ static int razer_raw_event(struct hid_device *hdev, struct hid_report *report, u
 {
     struct razer_accessory_device *device = hid_get_drvdata(hdev);
 
-    if (!device || !device->input || !data)
+    if (!device || !data || size <= 0)
+        return 0;
+
+    if (device->dock && device->dock_role == RAZER_DOCK_INTERFACE_NOTIFICATION)
+        razer_dock_state_source_report(device->dock, hdev, data, size);
+
+    if (!device->input)
         return 0;
 
     if(size == 16 && data[0] == 0x04) {
@@ -2878,6 +2988,20 @@ static int razer_raw_event(struct hid_device *hdev, struct hid_report *report, u
 
     return 0;
 }
+
+#ifdef CONFIG_PM
+static int razer_accessory_resume(struct hid_device *hdev)
+{
+    struct razer_accessory_device *dev = hid_get_drvdata(hdev);
+    struct razer_dock_snapshot snapshot;
+
+    if (dev && dev->dock) {
+        razer_dock_state_snapshot(dev->dock, &snapshot);
+        razer_dock_state_invalidate(dev->dock, snapshot.token);
+    }
+    return 0;
+}
+#endif
 
 /**
  * Device ID mapping table
@@ -2925,6 +3049,10 @@ static struct hid_driver razer_accessory_driver = {
     .match = razer_accessory_match,
     .probe = razer_accessory_probe,
     .remove = razer_accessory_disconnect,
+#ifdef CONFIG_PM
+    .resume = razer_accessory_resume,
+    .reset_resume = razer_accessory_resume,
+#endif
     .raw_event = razer_raw_event,
     .input_mapping = razer_input_mapping,
     .input_configured = razer_input_configured

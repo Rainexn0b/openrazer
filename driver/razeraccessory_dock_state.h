@@ -7,6 +7,14 @@
 struct usb_device;
 struct razer_dock_state;
 
+enum razer_dock_interface {
+    RAZER_DOCK_INTERFACE_NONE,
+    RAZER_DOCK_INTERFACE_CONTROL,
+    RAZER_DOCK_INTERFACE_NOTIFICATION,
+};
+
+enum razer_dock_interface razer_dock_interface_role(struct hid_device *hdev);
+
 struct razer_dock_token {
     u64 instance;
     u64 generation;
@@ -30,7 +38,7 @@ enum razer_dock_change {
     RAZER_DOCK_CHANGE_ALL = 7,
 };
 
-/* Internal, currently unattached to probe/sysfs. get/put own one reference per
+/* Internal ownership, attached by the accessory probe. get/put own one reference per
  * interface; the registry owns no extra reference. Each object pins its USB
  * parent, never borrows or overwrites USB-parent driver data. Final put unlinks
  * under the registry mutex, then drains work OUTSIDE that mutex before freeing.
@@ -44,12 +52,21 @@ void razer_dock_state_put(struct razer_dock_state *state);
  * notify runs in work context, may take a passive snapshot, but must not call
  * bind/unbind/put (which drain it). It must not perform RF commands or mutate a
  * snapshot as if it were current: every delayed action needs a fresh token check.
- * Bind only AFTER publication in the future adapter; no sysfs names are assumed.
+ * Bind only AFTER publication; no sysfs names are assumed by this core.
  */
 typedef void (*razer_dock_notify_fn)(struct hid_device *, const struct razer_dock_snapshot *, unsigned int);
 int razer_dock_state_bind(struct razer_dock_state *state, struct hid_device *hdev, razer_dock_notify_fn notify);
 int razer_dock_state_unbind(struct razer_dock_state *state, struct hid_device *hdev);
 void razer_dock_state_snapshot(struct razer_dock_state *state, struct razer_dock_snapshot *snapshot);
+
+/* Exclusive interrupt producer. Clear this gate before closing/stopping HID;
+ * keep the interface's state reference until callbacks have drained. The core
+ * pins the source HID while bound. Source report checks ownership and updates
+ * atomically, so a retiring callback cannot revive a cache after source unbind.
+ */
+int razer_dock_state_source_bind(struct razer_dock_state *state, struct hid_device *hdev);
+int razer_dock_state_source_unbind(struct razer_dock_state *state, struct hid_device *hdev);
+int razer_dock_state_source_report(struct razer_dock_state *state, struct hid_device *hdev, const u8 *data, size_t size);
 
 /* Input-safe, no sleeping/I/O. Capture a token BEFORE decoding/deferring a report;
  * a stale report cannot change a replacement generation. Return 1 on a change,

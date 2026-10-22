@@ -43,11 +43,20 @@ typedef uint16_t __be16;
 #define hid_to_usb_dev(hid) ((struct usb_device *)((hid)->dev.parent->parent))
 #define to_usb_interface(dev) ((struct usb_interface *)(dev))
 
-struct device { struct device *parent; void *driver_data; atomic_int refs; };
+struct binding;
+struct device;
+struct kobject { struct device *device; };
+struct device { struct device *parent; void *driver_data; atomic_int refs; struct binding *binding; struct kobject kobj; };
 struct usb_device { struct device dev; struct { u16 idVendor, idProduct; } descriptor; };
-struct usb_host_interface { struct { u8 bInterfaceProtocol, bInterfaceNumber; } desc; };
-struct usb_interface { struct device dev; struct usb_host_interface *cur_altsetting; };
+struct usb_endpoint_descriptor { u8 bEndpointAddress, bmAttributes; };
+struct usb_host_endpoint { struct usb_endpoint_descriptor desc; };
+struct usb_host_interface { struct { u8 bInterfaceProtocol, bInterfaceNumber, bNumEndpoints; } desc; struct usb_host_endpoint *endpoint; };
+struct usb_interface { struct device dev; struct usb_host_interface *cur_altsetting; struct usb_device *usb; };
 struct hid_device { struct device dev; unsigned int bus; };
+static bool usb_endpoint_is_int_in(const struct usb_endpoint_descriptor *ep)
+{
+    return (ep->bmAttributes & 3) == 3 && (ep->bEndpointAddress & 0x80);
+}
 struct list_head { struct list_head *next, *prev; };
 #define LIST_HEAD(name) struct list_head name = { &name, &name }
 static void list_add(struct list_head *item, struct list_head *head)
@@ -107,8 +116,10 @@ static void mutex_unlock(struct mutex *lock)
     assert(pthread_mutex_unlock(&lock->native) == 0);
 }
 static void spin_lock_init(spinlock_t *lock) { assert(pthread_mutex_init(&lock->native, NULL) == 0); }
+static void (*before_spin)(spinlock_t *);
 #define spin_lock_irqsave(lock, flags) do { \
-    (flags) = 0; assert(pthread_mutex_lock(&(lock)->native) == 0); ++spin_depth; \
+    (flags) = 0; if (before_spin) before_spin(lock); \
+    assert(pthread_mutex_lock(&(lock)->native) == 0); ++spin_depth; \
 } while (0)
 #define spin_unlock_irqrestore(lock, flags) do { \
     (void)(flags); --spin_depth; assert(pthread_mutex_unlock(&(lock)->native) == 0); \
@@ -196,7 +207,7 @@ static bool block_notify, notify_entered, release_notify;
 static void kfree(void *ptr)
 {
     struct razer_dock_state *state = ptr;
-    assert(!registry_depth && !spin_depth && !state->control && !state->snapshot.active);
+    assert(!registry_depth && !spin_depth && !state->control && !state->source && !state->snapshot.active);
     assert(!state->entry.next && !state->entry.prev);
     assert(!state->work.pending && !state->work.running && !state->work.canceling);
     assert(pthread_mutex_destroy(&state->lifecycle.native) == 0);

@@ -41,6 +41,8 @@
 /* Bounded per-interface ownership ledger, including future relay attributes. */
 #define RAZER_ACCESSORY_MAX_ATTRIBUTES 64
 
+struct razer_dock_state;
+
 struct razer_accessory_device {
     struct hid_device *hdev;
     struct usb_device *usb_dev; // TODO: remove usages, replace with hdev
@@ -57,6 +59,12 @@ struct razer_accessory_device {
 
     const struct device_attribute *attributes[RAZER_ACCESSORY_MAX_ATTRIBUTES];
     unsigned int num_attributes;
+
+    struct razer_dock_state *dock;
+    unsigned char dock_role;
+    bool dock_control_bound;
+    bool dock_source_bound;
+    bool hw_opened;
 };
 
 /*
