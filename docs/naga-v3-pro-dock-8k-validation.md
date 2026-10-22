@@ -1450,10 +1450,130 @@ Artifacts under
 | `phase4-lifecycle-mutation-identity-recheck.log` | `cab2b7bacb97f77a5c46742eca90d74894088f5b218bd1d4fc2c5b9ab0890b89` |
 | `phase4-lifecycle-mutation-quarantine.log` | `fa351761d6524517860979086a4c6ae84d3e3bb1831b35f44eabb9cf1d8edefd` |
 
+## Phase 4 Async Settings And Requested Intent
+
+Date: 2026-10-22. Status: **explicit backend checkpoint**, not production settings
+advertisement or the full Phase 4 exit. Final tested source:
+`06841ef72d6d2b30a06ebcff3d05eba30cd0d5e9`, after entry `f87b2224`.
+The behavior-preserving ownership/worker extraction `9e91e6e4` is separate from
+requested-only persistence `7bb0aa81`, async requests `32b86ecc` and the final
+callback-admission failure fix `06841ef7`. All 64 existing Phase 4 tests passed
+after the refactor, before the new functionality was added.
+
+### Backend Semantics
+
+The coordinator supplies explicit read/write/restore Futures. They capture exact
+published child ownership, recheck after waiting, and run under the same parent
+operation gate as discovery/replacement/cleanup. Each child admits at most 16
+setting jobs, including workers still completing Future callbacks. Construction,
+start failure, cancellation and shutdown all retain/release that ownership.
+Bookkeeping and snapshots are I/O-free; no collection lock spans device/file I/O.
+
+`misc/dock_settings.py` keeps requested intent and physical observations separate.
+Intent has an immutable exact process-owned revision; observations belong to one
+exact live collection record. Reads return hardware values, never defaults or
+requested values, and cannot overwrite pending application intent. Superseded
+queued requests do no I/O. Newer intent accepted during a read/write cannot be
+masked by the older result, nor can a retired route confirm into a replacement.
+
+Requested-only flush precedes physical writes. Transport failure keeps intent
+pending, clears live observations, disables readiness, and records an uncertain
+write as `unconfirmed`. Confirmed down retires/drains without a cleanup query.
+Revalidation and restore are explicit: no retry, rollback, default rate, clamp,
+automatic startup restore or pairing/scan is introduced. Non-lighting write
+confirmation relies on the kernel's exact readback and subsequent live-record/
+intent checks. Lighting is `acknowledged` with no observed visual value.
+
+The candidate file has only schema version plus validated serial/setting/value
+requests. It contains **no observations, success flags, ACK markers, kernel/daemon
+tokens or generations**. Default stores are memory-only and claim no durability;
+a persistent store needs an explicitly selected single-owner path. There is no
+legacy ConfigParser overlay, automatic load, migration or chosen production path.
+Load rejects coercion, duplicate/unknown fields or entries, wrong schemas,
+unsupported ranges, more than 512 requests or files over 64 KiB, without partial
+installation or overwrite of live intent. Both count and byte bounds must fit.
+
+File writes use an owned `0600` temporary, file fsync, atomic replace and directory
+fsync. A short write or replace/sync failure cannot become persisted success.
+Even an error after replace leaves durability unconfirmed and performs no physical
+write. A newer request arriving during flush is not falsely marked persisted by
+the older snapshot. Queue/start failure retains memory intent but does not promise
+durability until a later explicit flush/restore or shutdown flush succeeds.
+Shutdown flushes requested intent only, never hardware. Snapshots expose requested,
+observed, pending, observation status and requested-durability separately.
+
+### Tests, Admission Fix And Limits
+
+The 34 added tests include 20 scripted/barrier request tests, 11 store tests and
+3 private-bus async tests. All supported setting vectors use the real adapter
+and independent scripts; tests cover new intent during queued/in-flight writes,
+late reads, unknown/down, retirement, explicit restore, bounded admission, storage
+failures, requested-only reload, file bounds and descriptor/temporary ownership.
+
+Test-only `test.fixture` RPCs exercise the actual coordinator/store through GLib
+completion. A blocked write leaves D-Bus ping/snapshots responsive. A fake ABI can
+change its physical value then fail, while the real backend still reports pending,
+unconfirmed state and does not retry. The logical service itself is unchanged and
+continues to advertise **metadata only**. The fake ABI models sysfs outcomes, not
+RF framing/readback; separate real-source sanitized kernel tests cover that layer.
+No connected device, host sysfs/HID, host udev or desktop bus is accessed.
+
+Final review found that draft `32b86ecc` released an admission slot before Future
+callbacks drained. A clean barrier regression reproduces over-admission in that
+candidate, **not the compat baseline**. The separate fix keeps admission through
+callbacks and balances thread construction/start failures. The initial red runner
+also had secondary cleanup assertions; the retained `-clean` log drains all work
+and reports only the admission failure. Final tests include both new regressions.
+The initial 284-test/96-test-repeat evidence remains separate from final acceptance.
+
+| Check | Result |
+| --- | --- |
+| Entry / final isolated suite | 252 before work; **286 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original compat focused suite | **55 passed** independently |
+| Combined Phase 4 repeats | 25 runs of all 98 tests: **2,450 unittest invocations**, all pass |
+| Quality | Project C/Python formatting, strict client/create-fake-device typing, pylint, bytecode and whitespace pass |
+| Preservation | All 276 physical endpoint/settings inventories, metadata-only service, production client, driver, package/installed metadata and existing direct lifecycle unchanged |
+| Driver builds | Prior strict Phase 3 evidence applies to the identical driver tree; no new kernel build claimed for Python-only work |
+
+The final tested manifest covers 455 source/script/fixture files. Driver tree is
+still `026ff958541880a26ca9a118c0147faa8d7d2cf2`. Named in-memory mutations that
+overwrite intent from a read, bypass exact intent ownership, persist a success
+marker, or mark a newer revision durable from an older flush fail their targeted
+tests. The store source is unchanged between those experiments and final source;
+working files were never mutated. Fake acceptance still does not prove physical
+RF behavior, effective polling frequency, visual RGB state or captured input.
+
+**Next:** coordinated exact-serial receiver handover, production event/signal and
+settings RPC wiring, cohort-selected persistence activation/migration and the
+identity-bound announced-DPI policy. Phase 4 remains open. Production activation
+and settings advertisement are closed; no user hardware validation is needed yet.
+No install, module load, production daemon restart, physical device operation,
+implementation push or baseline promotion occurred. Compat/v1 remain `26b0eeb5`;
+package pins/manifests and Naga Control are untouched.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-22/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-settings-entry.json` | `caa0afc5f40bc2a58f7e3e8c342d95a961cd2d0dfdd42930ea799a490fb38817` |
+| `phase4-settings-refactor-tests.log` | `025386b34ba6dc4e9fbe355dba4df90fb0f3bace540d1537cb60c6f50efb6ddf` |
+| `phase4-settings-tests.json` | `449f200bdba1b3712f8143f550a4b267b9271950418f9d1f82434d6e5d632837` |
+| `phase4-settings-final-tests.json` | `65194a752cad935cbea5bb119ccc92eecabf0e1e8a970ff93273396cd1a0a2e4` |
+| `phase4-settings-final-stress.json` | `2e352c8fc02d4f6e687b52bba7b723d79a4dd60a96f902de8391b7dff32c5b3d` |
+| `phase4-settings-final-quality.json` | `40b342dd051679c0b1603122a10bfa9bfd10ef9cc6797cc00b7491685dcd5bdc` |
+| `phase4-settings-final-preservation.json` | `cc443ef521e18e5581ce0e4e23cc234584bc020cf5e017c13c5df3e78cdcb4fc` |
+| `phase4-settings-red-callback-admission-clean.log` | `dcf36802a8c170d22a86e6312a9cd2d9749c2675db18326f54b8df1e4157751e` |
+| `phase4-settings-mutation-read-overwrites-intent.log` | `3cc2287df8da178f2b6ed7a82257b6d363085d29c449ef9bcfcc7080285b5713` |
+| `phase4-settings-mutation-intent-ownership.log` | `4aab00c8acc36cc3b4e741848909e208f99e134655aaab685feb830bed9de1ff` |
+| `phase4-settings-mutation-persisted-success-marker.log` | `ae6e1c33348ccadc71ef9311df3afab8b0108849d969e05604f27ea1b0f271ac` |
+| `phase4-settings-mutation-persisted-newer-revision.log` | `b467eff1f4bb6b49e5c2252bf08ee4a5f7ad6c4c6bf56b42330076510b62f52e` |
+
 ## Outstanding Gates
 
 Production event/signal wiring and activation, coordinated receiver handover,
-async settings/persistence, control-panel changes, candidate packages and every physical acceptance scenario
+production settings RPC/cohort persistence activation, announced-DPI policy,
+control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers
 or physical firmware behavior. The package recipes' original 55-test manifests and Naga
 Control pins remain unchanged; coordinated candidate manifest/pin/installer work

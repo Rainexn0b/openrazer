@@ -7,7 +7,7 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 252 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 286 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -26,8 +26,9 @@ explicit guarded daemon adapter and a strict, introspection-gated `transport_inf
 client property. An explicit worker-owned coordinator now publishes a metadata-only
 logical child, revalidates identity, and owns replacement/teardown/quarantine.
 Production event hooks remain closed: all existing physical profiles still lack
-the metadata endpoint. All 64 Phase 4 boundary/lifecycle tests pass 25 repeated
-runs. These are source/software
+the metadata endpoint. The async settings backend now separates durable requested
+intent from registration-scoped observations, with no new production settings
+advertisement. All 98 Phase 4 tests pass 25 repeated runs. These are source/software
 results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
 compiler-version notice are retained in the validation record.
@@ -286,6 +287,16 @@ not a visual or effective-frequency measurement.
 - [ ] Preserve requested settings through unavailable restores; update observed
   polling from hardware and confirm writes before saving success. Handle DPI reports
   without unnecessary RF traffic or overwriting explicitly pending application intent.
+  - [x] Explicit bounded async read/write/restore jobs at `32b86ecc`; exact live
+    registration/kernel target/intent fences, no automatic retries or defaults.
+    Separate admission-lifetime fix `06841ef7` retains the bound through Future
+    callbacks and balances thread construction/start failures; draft red evidence
+    is retained separately from the final 286-test checkpoint.
+  - [x] Requested-only candidate persistence at `7bb0aa81`; observations and
+    confirmation flags are memory-only. Memory-only default stores claim no durability.
+  - [ ] Select/activate cohort persistence and production settings RPCs; integrate
+    identity-bound announced DPI without overwriting pending intent. The existing
+    metadata-only service, legacy persistence and physical profile APIs are unchanged.
 - [x] Keep the dock's mode independent. A child's unsupported/no-op mode write
   must not masquerade as verified Naga software mode. Define an explicit capability/result.
   The logical service returns `org.razer.Error.NotSupported` for both mouse mode
@@ -300,9 +311,11 @@ handover, mode semantics, failed writes, persistence, and clean shutdown.
 Current Phase 4 checkpoint includes the explicit worker-owned lifecycle and
 metadata-only child, not that exit. No existing production discovery path invokes
 them. Futures carry results, but daemon added/removed signals and notification
-scheduling remain unwired. Handover, async settings/persistence and announced-DPI
-policy remain pending. No setting restore, receiver monitor, pairing/scan or
-remapping is inherited; physical profiles retain their exact APIs.
+scheduling remain unwired. Async settings/requested-only persistence are now
+implemented as explicit backend operations, not advertised RPCs or automatic
+restores. Handover, production RPC/cohort persistence activation and announced-DPI
+policy remain pending. No receiver monitor, pairing/scan or remapping is inherited;
+physical profiles retain their exact APIs.
 
 ### Phase 5: Naga Control Settings And Polling
 

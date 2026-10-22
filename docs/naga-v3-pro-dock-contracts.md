@@ -320,14 +320,87 @@ D-Bus thread. Settings, lighting, polling-choice and power methods remain absent
 Neither normal daemon startup nor any existing physical profile instantiates this
 coordinator/service; event/signal wiring and production activation remain gated.
 
+## Async Settings And Requested-Only Persistence
+
+The coordinator now provides explicit `read_setting`, `write_setting` and
+`restore_setting` Futures plus an I/O-free `setting_snapshot`. These are internal
+backend APIs, **not new methods on the metadata-only D-Bus child**. A request
+captures the exact published registration before queuing, then rechecks ownership,
+availability and the kernel-bound session after waiting and around I/O. Work is
+serialized against discovery/replacement/cleanup on the same parent gate, with at
+most 16 setting jobs per child, retaining admission through Future callbacks.
+Workers remain owned through completion/construction/start failure/cancellation
+and shutdown. Invalid vectors/stale records cannot mutate
+another mouse's intent or select defaults. No pairing, scanning or mode I/O is added.
+
+`misc/dock_settings.py` owns requested intent separately from observations:
+
+- Intent is keyed by a validated real serial/setting and has an immutable exact
+  process-owned revision token. A stored serial is an intent key, never hardware
+  authorization. The live registration and kernel identity remain mandatory.
+- Reads return the observed hardware value, not requested/default state, and
+  never overwrite pending intent. Confirmation requires the current exact intent;
+  superseded queued writes do no I/O. An older in-flight write cannot clear newer
+  pending intent or publish a late success into another registration.
+- Non-lighting write confirmation relies on the kernel's exact readback contract,
+  followed by the daemon's live-record/intent checks. Lighting records
+  `acknowledged`, with **no observed visual value**; delivery is not visual proof.
+- Unknown transport errors retain the registration/intent, disable readiness and
+  clear live observations. A failed physical write is `unconfirmed`, not observed
+  success; revalidation and restore must be requested explicitly. Confirmed down
+  retires/drains without a cleanup query. No error triggers rewrite/retry/rollback.
+- Observations, applied-intent markers and ACK state are memory-only and belong
+  to the exact registration. Retirement/restart cannot turn them into current
+  hardware state. The unversioned passive announced-DPI file is still not consumed.
+
+Snapshots distinguish `requested`, `revision`, `observed`, `observation_status`,
+`pending` and `requested_persisted`. Pending means the current intent has not been
+confirmed/ACK-delivered on that registration; ACK delivery still has no observed
+effect/colour. A hardware read alone does not clear an unapplied request. Durable
+intent does not mean confirmed hardware state. Memory-only default stores always
+report `requested_persisted = false`.
+
+A persistent store requires an explicitly chosen, single-owner candidate file;
+there is **no default path, auto-load, migration or legacy ConfigParser overlay**.
+The bounded schema is:
+
+```json
+{"schema_version":1,"requests":[{"serial":"NAGA123","setting":"mouse_poll_rate","values":[8000]}]}
+```
+
+Setting names/vectors are exactly the versioned kernel settings above, including
+`mouse_poll_rate`. Only requested intent is saved: no observation, success flag,
+kernel/daemon token or persistent generation is accepted. Strict load rejects
+unknown/duplicate fields and entries, coerced values, unsupported versions/ranges,
+more than 512 requests or files over 64 KiB, before changing memory. Loading
+cannot overwrite already-live application intent. Both count and byte bounds
+must fit; serialization never drops/truncates requests to make them fit.
+
+Explicit load/flush execute on owned workers or an external startup/shutdown
+thread, never under collection locks. Intent flush precedes physical writes and
+uses a private `0600` temporary, file fsync, atomic replace and directory fsync.
+A newer request arriving during flush is not falsely marked persisted by the
+older snapshot. Storage failure leaves intent pending and performs no physical
+write; even a post-replace directory-sync error is not claimed as durable success.
+Queue/start failures retain intent in memory but do not promise durability until
+a later explicit flush/restore or shutdown flush succeeds. No such failure
+schedules an automatic physical retry. Shutdown flushes intent only, never RF.
+
+Production settings RPCs, a cohort-selected path/load policy, legacy profile
+integration and exact-serial handover remain gated. Test-only `test.fixture` RPCs
+exercise Future completion on GLib; they are not production advertisements. Their
+fake sysfs ABI models outcomes only, not RF framing/readback, which remains the
+separate real-source kernel harness's responsibility.
+
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not
 by themselves implement any phase. Phase 2's internal direct-device lifecycle
 foundation is complete. Phase 4's explicit session boundary, metadata parsing,
-worker-owned lifecycle and metadata-only logical service are implemented.
-Production event/signal wiring and activation, handover, async settings/persistence
-and Phase 5 consumers remain unimplemented.
+worker-owned lifecycle, metadata-only logical service and explicit async settings
+with requested-only persistence are implemented. Production event/signal/settings
+RPC wiring, cohort persistence activation, handover and Phase 5 consumers remain
+unimplemented.
 Type and lifecycle tests must accompany those integrations.
 No additional mouse profiles, pairing GUI, automatic scans, remote pins, package
 versions, or existing tags are changed by this decision.
