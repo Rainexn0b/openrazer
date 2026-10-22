@@ -461,11 +461,9 @@ static void test_confirmation_failures(void)
         assert(razer_dock_state_confirm(f.state, prior.token, &before, &identity, &after, &output) == expected);
         const u8 *bytes = (u8 *)&output;
         for (size_t i = 0; i < sizeof(output); ++i) assert(bytes[i] == 0xa5);
-        if (failure >= 4 && failure <= 7) {
-            /* Decoder failures preserve state; the adapter must invalidate a failed query. */
-            assert(razer_dock_state_check(f.state, prior.token) == 0);
-            assert(razer_dock_state_invalidate(f.state, prior.token) == 0);
-        }
+        /* A failed confirmation cannot leave the previous identity authorized,
+         * including parser failures. It is unknown, not a proven link-down.
+         */
         assert(!snapshot(f.state).identity_valid && snapshot(f.state).link == RAZER_DOCK_LINK_UNKNOWN);
         assert(razer_dock_state_check(f.state, prior.token) == -ESTALE);
         finish(&f);
@@ -558,6 +556,8 @@ static void *deferred_confirm(void *data)
     struct razer_dock_snapshot output;
     memset(&output, 0xa5, sizeof(output));
     assert(razer_dock_state_confirm(query->state, query->token, &inventory, &identity, &inventory, &output) == -ESTALE);
+    identity.arguments[0] = '/';
+    assert(razer_dock_state_confirm(query->state, query->token, &inventory, &identity, &inventory, &output) == -EPROTO);
     assert(dpi_report(query->state, query->token, 50000, 50000) == -ESTALE);
     const u8 *bytes = (u8 *)&output;
     for (size_t i = 0; i < sizeof(output); ++i) assert(bytes[i] == 0xa5);

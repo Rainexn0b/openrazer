@@ -313,8 +313,13 @@ int razer_dock_state_confirm(struct razer_dock_state *state, struct razer_dock_t
         err = razer_dock_decode_slots(after, &last);
     if (!err)
         err = razer_dock_decode_serial(serial, decoded, sizeof(decoded));
-    if (err)
+    if (err) {
+        /* A failed current confirmation makes the old observation unknown.
+         * Stale malformed results must not retire a replacement generation.
+         */
+        razer_dock_state_invalidate(state, token);
         return err;
+    }
 
     spin_lock_irqsave(&state->lock, flags);
     err = razer_dock_state_current(state, token);

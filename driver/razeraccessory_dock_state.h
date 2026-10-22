@@ -63,8 +63,10 @@ int razer_dock_state_invalidate(struct razer_dock_state *state, struct razer_doc
 /* Caller supplies already correlated/CRC-validated replies in actual query
  * order: slots, mouse serial, slots. No USB is performed here. Only matching live
  * slot-1 Naga 00e8 plus a valid serial can establish identity. Other slots remain
- * inventory-only. Parse errors preserve state; the adapter must invalidate its
- * observation on any failed query. Output changes only on successful commit.
+ * inventory-only. A current parse/identity failure retires the old observation
+ * as UNKNOWN; a stale failure cannot clear a replacement generation. The adapter
+ * must also invalidate failed USB queries that never reach confirm. Output
+ * changes only on successful commit.
  * Matching PID inventories cannot detect an unreported same-model replacement
  * between USB queries. This host observation is not firmware-atomic identity;
  * the future adapter still needs serial stability and post-I/O verification.
