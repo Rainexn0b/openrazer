@@ -286,7 +286,8 @@ override an application's pending DPI request.
 not a second serial map. `refresh(parent, path)` returns a Future and schedules
 all discovery/construction/publication work on an owned worker. Concurrent
 requests for that exact parent coalesce to the current result; there is no timer,
-automatic second pass, retry, pairing, scan or handover. A future production event
+automatic second pass, retry, pairing, scan or handover. Explicit cooperative
+handover is a distinct request, described below. A future production event
 adapter must decide when to request a fresh pass after a coalesced/unavailable
 result, rather than assuming that an event starts a later query automatically.
 
@@ -295,7 +296,7 @@ service, then reverifies the complete kernel target before publishing it. Cached
 endpoints remain unavailable until the live collection commit is complete.
 Parent/child epochs and exact registration ownership fence every stage. A serial
 already owned by a receiver, another dock, a constructor or quarantine is rejected
-without removing/closing that owner. Cooperative receiver handover is separate work.
+without removing/closing that owner; enrollment alone never makes refresh evict it.
 
 Unknown observations keep an existing child registered and claimed but not ready;
 a subsequent matching verified target restores readiness without a new daemon
@@ -386,11 +387,80 @@ Queue/start failures retain intent in memory but do not promise durability until
 a later explicit flush/restore or shutdown flush succeeds. No such failure
 schedules an automatic physical retry. Shutdown flushes intent only, never RF.
 
-Production settings RPCs, a cohort-selected path/load policy, legacy profile
-integration and exact-serial handover remain gated. Test-only `test.fixture` RPCs
+Production settings RPCs, a cohort-selected path/load policy and legacy profile
+integration remain gated. Test-only `test.fixture` RPCs
 exercise Future completion on GLib; they are not production advertisements. Their
 fake sysfs ABI models outcomes only, not RF framing/readback, which remains the
 separate real-source kernel harness's responsibility.
+
+## Explicit Cooperative Receiver-To-Dock Handover
+
+`misc/receiver_handover.py` adds a source-owner protocol; it does **not** enroll
+any legacy receiver. A PID/serial match, cached mode state, the receiver's mode
+mutex, or its direct-discovery gate does not prove that all settings/dispatch/
+background operations can be fenced. Retrofitting this protocol to an already
+running legacy `RazerDevice` is not supported. Candidate receiver dispatch and
+background startup must opt in before their first published operation, and must
+coordinate normal removal/shutdown with this owner rather than invoking legacy
+close concurrently. That integration and reverse handover remain unimplemented.
+
+`ReceiverOperations` is bound once to the exact published source owner. Every
+source RPC and background operation must use its operation context throughout
+the work; pre-binding, replaced, retired and late nested operations fail closed.
+Retirement is I/O-free and promptly rejects new admissions. Already admitted work
+drains outside collection locks. A source operation must not synchronously wait
+for its own handover/drain; request handlers return asynchronously and release
+their operation first. These are trusted owner obligations, not guarantees that
+can be inferred from arbitrary service metadata.
+
+`CooperativeReceiver` enrollment requires the exact original receiver registration
+(`0003:1532:00E8.*`), live epoch/service/serial claim, a fresh operation fence, and
+an explicit query-free resource ledger. Other models, wired routes, logical
+children, reconstructed records, foreign fences, pending retries and quarantine
+cannot enroll/surrender. Identity/epoch/service/fence bindings cannot be rebound.
+Enrollment itself does not surrender the source or schedule device traffic.
+Ordinary `refresh` still rejects its serial collision even if enrolled.
+
+Only an explicit `handover(parent, path, receiver)` Future requests surrender:
+
+1. Validate the exact source and destination registrations before queueing, and
+   recheck after waiting before any destination query. Do not coalesce an explicit
+   handover behind a different active refresh/handover request.
+2. Verify the full dock target, match its real serial to the source, then verify
+   it again before surrender. Unknown/down/malformed/wrong-serial or changed
+   pre-surrender observations leave the receiver live and claimed.
+3. Fence the source, cancel/detach only its exact registration, and retain its
+   serial claim while admitted work, D-Bus unpublication and query-free resources
+   drain. Never call normal receiver `close()` (which can query DPI/change mode).
+   No collection lock is held across draining, cleanup or publication.
+4. Reverify the complete kernel target after source cleanup. Transfer the held
+   claim atomically under the shared lock to the exact current unpublished
+   slot-1 dock epoch. Other constructors cannot claim the serial during cleanup.
+5. Construct the inert child, reverify again, publish and commit as usual. Preserve
+   serial-keyed requested intent, but never migrate a source observation or claim
+   hardware success merely because handover completed. No automatic restore runs.
+
+The source is intentionally unavailable between fencing and destination commit.
+Cleanup failure retains its failed callbacks and claim in shared quarantine and
+in the coordinator's ownership list. Explicit cleanup/refresh/shutdown may retry
+**resource release only**, never physical writes. Parent removal/shutdown drains
+such retained sources without another mouse query. Two docks cannot surrender
+the same source twice. Unrelated docks can progress while cleanup is blocked.
+
+Surrender is not reversible firmware switching. Cancellation, target change or
+publication failure **after** surrender may leave neither service ready; the
+source is not automatically republished, re-paired or rewritten. Successful source
+cleanup permits releasing its claim on destination failure; failed cleanup keeps
+quarantine. Source/child object-path reuse is permitted only after unpublication.
+An old client on the same bus owner still has stale transport/capability state:
+it must be recreated on lifecycle/transport change. The strict metadata parser
+rejects a dock tuple against its cached physical receiver VID/PID; a daemon-owner
+generation is not permission to follow another transport blindly.
+
+All source-side acceptance uses a dedicated fully cooperative test service, not
+the production receiver profile. No source receiver is automatically scanned,
+paired, queried, mode-switched or removed by adding these primitives. Production
+receiver enrollment, reverse handover and event/signal wiring are still gates.
 
 ## Adoption And Scope Boundaries
 
@@ -398,9 +468,10 @@ These contracts select the design needed to start local work; they do not
 by themselves implement any phase. Phase 2's internal direct-device lifecycle
 foundation is complete. Phase 4's explicit session boundary, metadata parsing,
 worker-owned lifecycle, metadata-only logical service and explicit async settings
-with requested-only persistence are implemented. Production event/signal/settings
-RPC wiring, cohort persistence activation, handover and Phase 5 consumers remain
-unimplemented.
+with requested-only persistence and explicit cooperative receiver-to-dock transfer
+are implemented. Legacy/candidate production receiver enrollment, reverse
+handover, event/signal/settings RPC wiring, cohort persistence activation and
+Phase 5 consumers remain unimplemented.
 Type and lifecycle tests must accompany those integrations.
 No additional mouse profiles, pairing GUI, automatic scans, remote pins, package
 versions, or existing tags are changed by this decision.

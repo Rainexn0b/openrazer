@@ -1,13 +1,13 @@
 # Naga V3 Pro Dock And 8 kHz Implementation Plan
 
-Created: 2026-10-20. Last updated: 2026-10-22.
+Created: 2026-10-20. Last updated: 2026-10-23.
 Status: Phases 0–3 complete locally in source/software; Phase 4 in progress.
 Implementation was requested after this plan was created. Installation/hardware
 operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 286 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 314 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -28,7 +28,9 @@ logical child, revalidates identity, and owns replacement/teardown/quarantine.
 Production event hooks remain closed: all existing physical profiles still lack
 the metadata endpoint. The async settings backend now separates durable requested
 intent from registration-scoped observations, with no new production settings
-advertisement. All 98 Phase 4 tests pass 25 repeated runs. These are source/software
+advertisement. Explicit cooperative receiver-to-dock handover is implemented;
+legacy receivers remain unenrolled and reverse handover is pending. All 126
+Phase 4 tests pass 25 repeated runs. These are source/software
 results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
 compiler-version notice are retained in the validation record.
@@ -277,8 +279,14 @@ not a visual or effective-frequency measurement.
 - [ ] Fence identity changes and serialize exact-serial receiver handover. Do not
   remove another mouse, create duplicate D-Bus objects, or register stale children.
   Exact-record parent/child fencing, replacement, serial collision rejection and
-  quarantine are tested. Receiver handover remains deferred; collisions never
-  remove/close a receiver or another dock.
+  quarantine are tested. Normal refresh collisions never remove/close a receiver
+  or another dock.
+  - [x] Explicit cooperative receiver-to-dock path at `90af5766`: verify destination,
+    fence/drain source, retain/transfer its claim atomically, reverify/publish child.
+    Query-free cleanup and quarantine are covered by scripted/private-bus tests.
+  - [ ] Enroll a candidate receiver dispatch/background owner from the start of
+    registration, then add reverse handover. Legacy dispatch and mode-monitor
+    behavior remain untouched; matching PID/serial is not permission to evict them.
 - [ ] Treat temporary I/O failures as unknown, not confirmed disconnection;
   propagate that distinction through kernel and daemon rather than masking errors as zero.
   The explicit adapter/coordinator preserve raw errors, keep unknown children
@@ -313,8 +321,9 @@ metadata-only child, not that exit. No existing production discovery path invoke
 them. Futures carry results, but daemon added/removed signals and notification
 scheduling remain unwired. Async settings/requested-only persistence are now
 implemented as explicit backend operations, not advertised RPCs or automatic
-restores. Handover, production RPC/cohort persistence activation and announced-DPI
-policy remain pending. No receiver monitor, pairing/scan or remapping is inherited;
+restores. Cooperative handover is opt-in only; production receiver enrollment,
+reverse handover, RPC/cohort persistence activation and announced-DPI policy
+remain pending. No receiver monitor, pairing/scan or remapping is inherited;
 physical profiles retain their exact APIs.
 
 ### Phase 5: Naga Control Settings And Polling

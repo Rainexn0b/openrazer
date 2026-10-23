@@ -1569,9 +1569,134 @@ Artifacts under
 | `phase4-settings-mutation-persisted-success-marker.log` | `ae6e1c33348ccadc71ef9311df3afab8b0108849d969e05604f27ea1b0f271ac` |
 | `phase4-settings-mutation-persisted-newer-revision.log` | `b467eff1f4bb6b49e5c2252bf08ee4a5f7ad6c4c6bf56b42330076510b62f52e` |
 
+## Phase 4 Explicit Cooperative Receiver-To-Dock Handover
+
+Date: 2026-10-23. Status: **opt-in source-owner protocol and one-way transfer**,
+not production receiver enrollment, reverse handover or the full Phase 4 exit.
+Tested source: `90af5766ef4f9f8d56afaca20ac05d7e50fab8f1`, after entry
+`0284393b`. The separate private-fixture startup extraction is `2ef185ff`;
+all 98 previous Phase 4 tests passed with their original expectations before
+adding the new handover scenarios. Functionality/tests are at `90af5766`.
+
+### Source Cooperation Is Mandatory
+
+The legacy receiver has no complete operation-drain fence across all dispatch and
+background work. Its mode mutex or discovery gate alone is not such a fence.
+**No existing production receiver is enrolled or evicted.** A source must opt in
+from the beginning of its published lifetime; this protocol cannot retrospectively
+prove that an already-running legacy device has no untracked work. Actual candidate
+receiver dispatch/background startup and removal integration remain separate work.
+
+`misc/receiver_handover.py` provides single-binding `ReceiverOperations` admission,
+I/O-free retirement and external draining. Every source operation must participate
+for its full work lifetime. Late/nested admissions after retirement fail closed;
+already-admitted work drains without holding the collection lock. A source
+operation must not wait synchronously for its own handover/drain. The coordinator
+already returns Futures; production handlers must honor that asynchronous boundary.
+
+`CooperativeReceiver` enrollment requires the exact live original-receiver record,
+epoch, service, serial claim, fresh operation fence and explicitly query-free
+cleanup ledger. It rejects wired/other-model/child routes, reconstructed records,
+foreign fences, pending retries and quarantine. Bindings are read-only. PID/serial
+alone grants no opt-in. The normal receiver `close()` path, which can read DPI and
+change mode, is never used for surrender. Ordinary `refresh` still rejects every
+serial collision, including an enrolled receiver, unless handover is explicit.
+
+### Transfer And Failure Ordering
+
+`DockLifecycle.handover` schedules one explicit owned worker. It checks exact
+source/destination ownership before scheduling and rechecks a queued source
+before any destination query. It does not coalesce a surrender request behind
+another active refresh/handover. Full destination target verification occurs
+twice before source surrender, including exact serial matching. Unknown/down,
+malformed or changed pre-surrender observations leave the receiver registered.
+
+Once surrendered, the source rejects new work, its exact collection registration
+is detached/cancelled, and its serial claim remains held while operations,
+unpublication and resource cleanup drain. A competing constructor cannot claim
+that serial during cleanup. The destination is verified again after source drain;
+the held claim transfers atomically to the exact current unpublished dock slot-1
+epoch. Then the existing inert-child construction, target recheck, publication
+and collection commit run. No new settings restore or physical write is introduced.
+
+Failed source callbacks remain owned/quarantined with the serial claim; successful
+callbacks are not repeated with a failed unpublish/resource callback. Parent
+detach/shutdown drains retained sources without a new mouse query. Explicit
+resource-release retries are not physical-command retries. Two docks cannot
+surrender the same source twice; unrelated docks can progress during slow cleanup.
+Lock ordering is destination gate then source gate; any future reverse transfer
+must not introduce reverse-order acquisition.
+
+Surrender is deliberately not an automatic firmware transport switch or reversible
+transaction. Cancellation, changed destination or child failure after surrender
+can leave neither endpoint ready. The source is never automatically republished,
+re-paired, mode-written or restored. A destination failure after successful source
+cleanup releases its claim; failed cleanup retains quarantine. Serial-keyed requested intent stays pending,
+without importing source observations or reporting settings success from transfer.
+
+### Acceptance And Preservation
+
+The 28 added tests include 26 primitive/scripted/barrier cases and 2 private-bus
+tests using a **dedicated cooperative test receiver**, not the physical profile.
+They cover active operations, wrong identities/models, stale queued work,
+pre/post-surrender cancellation, shutdown, claim exclusion, resource/unpublish
+failure, competing docks, epoch replacement and unrelated progress. The actual
+coordinator/source fence and logical service transfer a real D-Bus object path
+only after source unpublication. GLib stays responsive while a source operation
+is blocked and new source admissions fail closed.
+
+The same bus owner/path can now represent a different physical transport. An old
+client's cached physical receiver VID/PID is rejected by strict parsing of the
+new dock metadata; a fresh client sees physical `00A4`, logical `00E8` and a new
+daemon generation. No stale display-name or object-path inference is accepted.
+Production lifecycle/transport-change signals still need to tell consumers to
+recreate clients. The metadata-only child still advertises no settings or polling
+choices; no input/remapping or visual/frequency acceptance is inferred.
+
+| Check | Result |
+| --- | --- |
+| Entry / final isolated suite | 286 before work; **314 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original compat focused suite | **55 passed** independently |
+| Combined Phase 4 repeats | 25 runs of all 126 tests: **3,150 unittest invocations**, all pass |
+| Quality | Project C/Python formatting, strict client/create-fake-device typing, pylint, bytecode and whitespace pass |
+| API preservation | All 276 physical profile endpoint/settings inventories unchanged; logical service/production client advertisements unchanged |
+| Source preservation | Direct discovery/collection/lifecycle, receiver monitor and profiles, settings store, kernel adapter, driver, packaging and installed/generated metadata unchanged |
+| Kernel builds | Retain strict Phase 3 evidence for the identical driver tree; no new build claimed for this Python-only checkpoint |
+
+The tested manifest covers 458 source/script/fixture files. Driver tree remains
+`026ff958541880a26ca9a118c0147faa8d7d2cf2`. Named in-memory mutations accepting
+retired admissions, bypassing exact enrollment or accepting uncharacterized claim
+destinations fail targeted tests. These are harness-sensitivity evidence, not
+baseline defects or edits to working files. Test-only source work/temporary
+sysfs files do not prove physical receiver scheduling, RF atomicity, effective
+polling or input capture semantics.
+
+**Next:** production candidate receiver cooperation (including dispatch/background
+and removal ownership), reverse handover, event/signal/settings RPC wiring,
+cohort persistence activation/migration and identity-bound announced DPI.
+Phase 4 remains open. No hardware validation is needed yet; connected devices
+were not queried or changed. No install, module load, production daemon restart,
+pairing/scan, implementation push or baseline promotion occurred. Compat/v1 remain
+`26b0eeb5`; package pins/manifests and Naga Control are untouched.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-23/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-handover-entry.json` | `4f26f65c93ea6b416c164cf1ef8d1a81a3d6ffe0f9e8f4fcfb69462bf62c70df` |
+| `phase4-handover-fixture-refactor-tests.log` | `9a08b7d874dfce74950380561627aa21ea55258f09543e0f2b06ab4f59b19e16` |
+| `phase4-handover-tests.json` | `8cfcb078eca9c198ddfbad2a8858a9225161ee56abf56a21020c5fe8d31a00de` |
+| `phase4-handover-stress.json` | `1ba57db235a0658258ce04e9a55b2d3aa332f8129a38874aa288844de8354bdb` |
+| `phase4-handover-quality.json` | `ba1feb5836b552e33d4aef6faaa7c5901ea2aec7af8b421d30ae69c23dfcf670` |
+| `phase4-handover-preservation.json` | `ee77e6ea3c00c9a5453ace4f36e7345262b1f7a17f9cbc05a173b26b17128a8c` |
+| `phase4-handover-mutation-retired-admission.log` | `6db1866e9e301556cb5317229ad9538e97659a476a614c1d827f327cb5d459da` |
+| `phase4-handover-mutation-exact-enrollment.log` | `a1772c65b88da07333b3251894b167e739683589977fd1c9b75a9765f11d8f0f` |
+| `phase4-handover-mutation-destination-route.log` | `af5dbb912251dd4762fdaeb98b663398501495f8ba80cd02d462f0ab6cf9add2` |
+
 ## Outstanding Gates
 
-Production event/signal wiring and activation, coordinated receiver handover,
+Production receiver cooperative enrollment, reverse handover, event/signal wiring and activation,
 production settings RPC/cohort persistence activation, announced-DPI policy,
 control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers
