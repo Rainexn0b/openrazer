@@ -6,7 +6,8 @@ Share the daemon's DeviceLifecycle and DeviceCollection, not a second serial map
 Factories must construct unpublished, I/O-free services; only this coordinator
 may publish them. Public requests return Futures, never perform device I/O or
 join a worker. close() is a blocking shutdown drain, called outside collection
-locks. There are no refresh timers, automatic retries, pairing or handover here.
+locks. There are no refresh timers, automatic retries or pairing. Handover is
+explicit and requires a cooperatively fenced source, never a legacy PID guess.
 """
 
 from concurrent.futures import Future
@@ -20,6 +21,7 @@ from openrazer_daemon.misc.device_identity import DeviceRoute
 from openrazer_daemon.misc.device_lifecycle import ConstructionResources, DiscoveryCancelled, release_device
 from openrazer_daemon.misc.dock_settings import DockSettingsStore
 from openrazer_daemon.misc.dock_transport import DockControl, DockDisconnectedError, DockSetting, validate_values
+from openrazer_daemon.misc.receiver_handover import CooperativeReceiver
 
 
 MAX_DOCK_SETTING_JOBS = 16
@@ -48,6 +50,7 @@ class _Parent:
     cleanup: object = None
     retired: bool = False
     retiring: list = field(default_factory=list)
+    receivers: list = field(default_factory=list)
 
 
 class DockLifecycle:
@@ -96,6 +99,20 @@ class DockLifecycle:
 
     def refresh(self, parent, path):
         """One explicit discovery request; concurrent requests coalesce, no loop."""
+        return self._request_refresh(parent, path)
+
+    def handover(self, parent, path, receiver):
+        """Explicit receiver-to-dock surrender; no automatic collision eviction."""
+        if not isinstance(receiver, CooperativeReceiver) or receiver.state is not self.state or receiver.collection is not self.collection:
+            return self._failed(ValueError('Handover needs the exact cooperative source owner'))
+        with self.state.lock:
+            try:
+                receiver.check(receiver.identity.serial)
+            except OSError as error:
+                return self._failed(error)
+            return self._request_refresh(parent, path, receiver)
+
+    def _request_refresh(self, parent, path, receiver=None):
         with self.state.lock:
             if self._stopping or self.state.stopping or not self.collection.is_current(parent):
                 return self._failed(DiscoveryCancelled())
@@ -107,8 +124,10 @@ class DockLifecycle:
             elif entry.identity is not parent or entry.path != str(path) or entry.retired:
                 return self._failed(OSError(errno.EBUSY, 'Previous dock registration has not drained'))
             if entry.active is not None:
+                if receiver is not None:
+                    return self._failed(OSError(errno.EBUSY, 'Another discovery/handover request is active'))
                 return entry.active
-            return self._spawn(entry, 'active', self._refresh)
+            return self._spawn(entry, 'active', lambda current: self._refresh(current, receiver))
 
     def _spawn(self, entry, attribute, action):
         # Caller holds the shared lock. The worker cannot enter I/O until it has
@@ -208,8 +227,25 @@ class DockLifecycle:
                     complete = False
         return complete
 
-    def _refresh(self, entry):
+    def _drain_receivers(self, entry):
+        # Destination gate held. Acquire a source gate only after surrender;
+        # any future reverse path must not acquire these gates in reverse order.
+        complete = True
+        for receiver in list(entry.receivers):
+            with self.state.gate(receiver.identity.route.device_id):
+                if not receiver.drain():
+                    complete = False
+                    continue
+                receiver.release()
+                entry.receivers.remove(receiver)
+        return complete
+
+    def _refresh(self, entry, receiver=None):
         self._check(entry)
+        if receiver is not None:
+            receiver.check(receiver.identity.serial)  # Fence stale queued surrender before any RF query.
+        if not self._drain_receivers(entry):
+            raise OSError(errno.EBUSY, 'Previous receiver cleanup remains quarantined')
         if not self._drain_children(entry):
             raise OSError(errno.EBUSY, 'Previous dock child cleanup remains quarantined')
         if entry.control is None:
@@ -236,6 +272,10 @@ class DockLifecycle:
             raise
         with self.state.lock:
             self._check(entry)
+            if receiver is not None:
+                receiver.check(target.serial)
+                if entry.child is not None:
+                    raise OSError(errno.EBUSY, 'Destination already has a child registration')
             if entry.child is not None and entry.child.target == target and self._ready(entry, entry.child) is not None:
                 return entry.child.identity
             # A successful fresh identity can make an unknown child ready again.
@@ -257,7 +297,31 @@ class DockLifecycle:
                 epoch = self.state.observe(SimpleNamespace(sys_name=device_id, sys_path=entry.path))
                 child = _Child(epoch, target)
                 entry.child = child
-                self.state.reserve_serial(epoch, target.serial, self.collection)
+                if receiver is None:
+                    self.state.reserve_serial(epoch, target.serial, self.collection)
+            if receiver is not None:
+                # A second verified target before surrender protects the source
+                # from a stale destination observation. Source cleanup cannot be
+                # rolled back; failure never silently republishes/rewrites it.
+                if entry.control.discover() != target:
+                    raise OSError(errno.ESTALE, 'Dock target changed before receiver surrender')
+                with self.state.lock:
+                    self._check(entry)
+                    epoch.check()
+                    receiver.begin(target.serial)
+                    entry.receivers.append(receiver)
+                with self.state.gate(receiver.identity.route.device_id):
+                    if not receiver.drain():
+                        raise OSError(errno.EBUSY, 'Receiver cleanup remains quarantined')
+                self._check(entry)
+                epoch.check()
+                if entry.control.discover() != target:
+                    raise OSError(errno.ESTALE, 'Dock target changed while receiver drained')
+                with self.state.lock:
+                    self._check(entry)
+                    epoch.check()
+                    receiver.transfer(epoch)
+                    entry.receivers.remove(receiver)
             session = entry.control.bind(target, lambda bound: child.session is bound and self._ready(entry, child) is not None)
             child.session = session
             child._construction_resources.own(session.close)
@@ -289,6 +353,9 @@ class DockLifecycle:
                     if entry.child is child:
                         self._retire_child(entry)
                 self._drain_children(entry)
+            if receiver is not None and receiver in entry.receivers and receiver.drained:
+                receiver.release()
+                entry.receivers.remove(receiver)
             raise
 
     def _capture_setting(self, identity):
@@ -426,6 +493,8 @@ class DockLifecycle:
 
     def _cleanup(self, entry):
         complete = self._drain_children(entry)
+        if not self._drain_receivers(entry):
+            complete = False
         if entry.control is not None:
             entry.control.close()
         if not complete:
