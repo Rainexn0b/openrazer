@@ -45,6 +45,9 @@ class LifecycleFixture(dbus.service.Object):
     def settings_store(self):
         return None
 
+    def bootstrap(self):
+        self.manager.refresh(self.parent, self.root).result(5)
+
     def control(self, *args):
         fixture = self
 
@@ -120,7 +123,7 @@ def run_fixture(ready, fixture_class=LifecycleFixture):
             (root / 'mouse_identity').write_bytes(DockTarget(1, 1, 'NAGA123').header() + b'\n')
             loop = GLib.MainLoop()
             fixture = fixture_class(dbus.SessionBus(), loop, root, ready)
-            fixture.manager.refresh(fixture.parent, root).result(5)
+            fixture.bootstrap()
         except BaseException:
             ready.send(traceback.format_exc())
             raise
