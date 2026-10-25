@@ -443,31 +443,36 @@ class CandidateReceiverRegistration:
         self._register(**kwargs)
 
     def _register(self, **kwargs):
-        state, collection, epoch = self.state, self.collection, self.epoch
         try:
-            self.service = construct_device(
-                CandidateNagaReceiver, epoch=epoch,
-                reserve_serial=lambda serial: state.reserve_serial(epoch, serial, collection),
-                quarantine=lambda service: state.quarantine(epoch, service),
-                receiver_state=state, receiver_epoch=epoch, **kwargs)
-            self._resources = self.service._construction_resources
-            with state.lock:
-                if not state.current(epoch):
-                    raise DiscoveryCancelled()
-                state.reserve_serial(epoch, self.service.serial, collection)
-                collection.add(epoch.device_id, self.service.serial, self.service)
-                epoch.published = True
-                identity = collection[epoch.device_id].identity
-                self.owner = CooperativeReceiver(state, collection, identity, epoch, self.service,
-                                                 self.service.receiver_operations, self._resources)
-            self.service.activate_receiver()
-            with self.service._receiver_call():
-                self.service._publish_dbus()
-            self.service._construction_guard = None
+            self._construct(lambda serial: self.state.reserve_serial(self.epoch, serial, self.collection), **kwargs)
+            self._publish()
         except BaseException:
             self.retire()
             self.drain()
             raise
+
+    def _construct(self, reserve_serial, **kwargs):
+        self.service = construct_device(
+            CandidateNagaReceiver, epoch=self.epoch, reserve_serial=reserve_serial,
+            quarantine=lambda service: self.state.quarantine(self.epoch, service),
+            receiver_state=self.state, receiver_epoch=self.epoch, **kwargs)
+        self._resources = self.service._construction_resources
+
+    def _publish(self):
+        state, collection, epoch = self.state, self.collection, self.epoch
+        with state.lock:
+            if not state.current(epoch):
+                raise DiscoveryCancelled()
+            state.reserve_serial(epoch, self.service.serial, collection)
+            collection.add(epoch.device_id, self.service.serial, self.service)
+            epoch.published = True
+            identity = collection[epoch.device_id].identity
+            self.owner = CooperativeReceiver(state, collection, identity, epoch, self.service,
+                                             self.service.receiver_operations, self._resources)
+        self.service.activate_receiver()
+        with self.service._receiver_call():
+            self.service._publish_dbus()
+        self.service._construction_guard = None
 
     def retire(self):
         with self.state.lock:
