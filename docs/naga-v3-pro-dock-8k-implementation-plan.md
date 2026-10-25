@@ -7,7 +7,7 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 341 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 366 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -25,14 +25,15 @@ fixtures and production endpoint inventories remain unchanged. Phase 4 now has a
 explicit guarded daemon adapter and a strict, introspection-gated `transport_info`
 client property. An explicit worker-owned coordinator now publishes a metadata-only
 logical child, revalidates identity, and owns replacement/teardown/quarantine.
-Production event hooks remain closed: all existing physical profiles still lack
+Production activation remains closed: all existing physical profiles still lack
 the metadata endpoint. The async settings backend now separates durable requested
 intent from registration-scoped observations, with no new production settings
 advertisement. Explicit cooperative receiver-to-dock handover and an actual
 non-registry candidate receiver owner are implemented. Its inherited APIs use
 bounded async dispatch, exact-registration fencing and owned monitor/battery
-lifetimes, with query-free teardown. Legacy receivers remain unenrolled;
-production candidate selection/removal and reverse handover are pending. All 153
+lifetimes, with query-free teardown. Guarded async candidate registration/removal
+and shutdown now have a private, false-by-default daemon opt-in. Legacy receivers
+remain unenrolled; default activation and reverse handover are pending. All 178
 Phase 4 tests pass 25 repeated runs. These are source/software
 results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
@@ -292,9 +293,13 @@ not a visual or effective-frequency measurement.
     bounded off-GLib RPCs and query-free rollback/drain are tested (`239b9fc3`).
     Separate shared-fence/exact-retirement fix: `fa56e044`; private-fixture
     cleanup-hook refactor: `3891310a`.
-  - [ ] Add production candidate selection/asynchronous registration/removal
-    coordination, then reverse handover. Legacy dispatch and mode-monitor
-    behavior remain untouched; matching PID/serial is not permission to evict them.
+  - [x] Guarded daemon candidate selection/asynchronous registration/removal and
+    shutdown coordination; private Python opt-in only, no CLI/config activation.
+    Default legacy dispatch and mode-monitor behavior remain unchanged (`3a3d868f`).
+    Transaction setup/execution extraction is separately committed at `141636da`.
+  - [ ] Add reverse handover with a held source claim and dock-before-receiver
+    gate order. Matching PID/serial is never permission to evict a legacy receiver;
+    ordinary detach/register is not a safe reverse-transfer transaction.
 - [ ] Treat temporary I/O failures as unknown, not confirmed disconnection;
   propagate that distinction through kernel and daemon rather than masking errors as zero.
   The explicit adapter/coordinator preserve raw errors, keep unknown children
@@ -326,13 +331,14 @@ handover, mode semantics, failed writes, persistence, and clean shutdown.
 
 Current Phase 4 checkpoint includes the explicit worker-owned lifecycle and
 metadata-only child, not that exit. No existing production discovery path invokes
-them. Futures carry results, but daemon added/removed signals and notification
-scheduling remain unwired. Async settings/requested-only persistence are now
+them. Futures carry results; guarded receiver added/removed signals now exist,
+but dock lifecycle signals and notification scheduling remain unwired. Async settings/requested-only persistence are now
 implemented as explicit backend operations, not advertised RPCs or automatic
 restores. Cooperative handover is opt-in only. The actual candidate receiver now
-participates through an explicit worker-only transaction, not a default event
-selector. Production receiver registration/removal coordination, reverse handover,
-RPC/cohort persistence activation and announced-DPI policy remain pending.
+participates through a worker-owned coordinator and guarded daemon startup/event/
+removal/shutdown path, not a default event selector. Default activation, reverse
+handover, dock event/signals, RPC/cohort persistence activation and announced-DPI
+policy remain pending.
 The logical dock child inherits no receiver monitor, pairing/scan or remapping;
 ordinary physical profiles retain their exact APIs and startup behavior.
 

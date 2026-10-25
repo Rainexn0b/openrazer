@@ -403,8 +403,8 @@ running legacy `RazerDevice` is not supported. Candidate receiver dispatch and
 background startup must opt in before their first published operation, and must
 coordinate normal removal/shutdown with this owner rather than invoking legacy
 close concurrently. The explicit candidate implementation below provides that
-cooperation; production event/removal integration and reverse handover remain
-unimplemented.
+cooperation; guarded receiver event/removal integration is described below.
+Reverse handover and dock event activation remain unimplemented.
 
 `ReceiverOperations` is bound once to the exact published source owner. Every
 source RPC and background operation must use its operation context throughout
@@ -470,7 +470,7 @@ wiring are still gates.
 `misc/receiver_candidate.py` supplies `CandidateNagaReceiver`, a non-registry
 subclass of the compat wireless profile. It reuses the actual endpoint bodies,
 mode monitor and battery worker; it does not modify the normal wired/wireless
-classes or retrofit a running receiver. No production selector imports it.
+classes or retrofit a running receiver. Default daemon startup does not select it.
 
 Construction requires `construct_device`'s owned deferred resources, the exact
 original-receiver path/epoch, a pinned control directory and a strict 1–22-byte
@@ -511,6 +511,60 @@ settings or remapping. The dock child remains metadata-only. Private-bus tests
 exercise actual inherited DPI/polling APIs and handover, including a blocked DPI
 RPC while GLib remains responsive. Fake-file acceptance is not hardware acceptance.
 
+## Guarded Candidate Receiver Lifecycle
+
+`misc/receiver_lifecycle.py` supplies the asynchronous owner for the transaction
+above. It shares the daemon's collection, epochs, per-route gates, serial claims,
+discovery-worker map and quarantine, not a second identity namespace. `register`
+returns a Future, coalesces the same pending epoch and returns an already committed
+identity without reinitializing it. At most 16 registration workers, including
+their Future callbacks, may be outstanding. A foreign/pending/quarantined route
+fails closed; a PID or serial match never retrofits an existing legacy service.
+An explicit new request is needed after failure: no retry timer or legacy fallback
+is scheduled by this owner.
+
+The transaction is owned before its worker starts. Requests do not wait for a
+route gate, device command or worker completion. Exact-epoch `detach` fences
+construction/dispatch immediately, then queues query-free drain on the same
+route gate. Thread construction/start failure balances ownership; failed cleanup
+retains the transaction and claim until explicit detach/shutdown can retry its
+failed release callbacks. Raw construction rollback quarantine remains owned even
+if the constructor failed before returning a service. Stale cleanup cannot remove
+a newer epoch/record or a claim already transferred to a dock child.
+
+`begin_close` is the I/O-free first shutdown step: reject registration, retire
+every owned epoch, stop actual monitor/battery workers and cancel queued RPC
+completions **before** the daemon snapshots or joins shared workers. `close` then
+joins/drains outside collection locks. It must not run inside an owned worker or
+its Future callback. Failed managed cleanup is not swept independently through
+the daemon's legacy quarantine path.
+
+The actual daemon has a private embedding/test constructor opt-in,
+`_candidate_receivers=True`; its default is **False**. There is no CLI/config
+switch, changed package default, or activation on the running daemon. When opted
+in, only the original wireless Naga physical profile is selected for this owner;
+wired/other profiles retain their existing path. Startup retains the normal
+static inventory/permission walk but queues candidate hardware initialization.
+The guarded hotplug dispatcher uses pure route/profile selection; full matching
+is rechecked on the worker, so disappearance returns a Future error rather than
+aborting a collector. Removal and shutdown use the exact owner rather than
+normal close-time DPI/mode sampling. Added notifications are emitted on GLib,
+deduplicated per registration and rejected after retirement; startup retains its
+existing no-added-signal policy. Removed notifications follow successful drain.
+
+Actual private-bus daemon tests cover startup, inherited DPI, removal/re-add and
+bounded off-GLib responsiveness while a DPI RPC blocks removal. These use temporary
+driver files, disabled host udev/desktop hooks and no installed daemon activation.
+The normal receiver mode monitor, physical endpoint implementations and physical
+registry remain unchanged.
+
+This does not provide reverse handover. Returning from a dock must preserve the
+source claim through exact child fencing, admitted-work/resource drain and
+destination verification, retaining the existing **dock-slot gate before receiver
+gate** order. Composing ordinary detach and register would open a claim gap and
+is not an accepted substitute. No automatic return, pairing, firmware-route
+switch, dock event registration, cohort persistence migration or restore is added.
+
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not
@@ -518,12 +572,12 @@ by themselves implement any phase. Phase 2's internal direct-device lifecycle
 foundation is complete. Phase 4's explicit session boundary, metadata parsing,
 worker-owned lifecycle, metadata-only logical service and explicit async settings
 with requested-only persistence and explicit cooperative receiver-to-dock transfer
-are implemented, as is the explicit actual candidate receiver owner. Production
-candidate selection/registration/removal integration, reverse handover,
-event/signal/settings RPC wiring, cohort persistence activation and
+are implemented, as are the actual candidate receiver and guarded asynchronous
+daemon receiver registration/removal/shutdown integration. Default activation,
+reverse handover, dock event/signal/settings RPC wiring, cohort persistence activation and
 Phase 5 consumers remain unimplemented.
 Type and lifecycle tests must accompany those integrations.
-No additional mouse profiles, pairing GUI, automatic scans, remote pins, package
+No additional physical registry profiles, pairing GUI, automatic scans, remote pins, package
 versions, or existing tags are changed by this decision.
 
 See the [implementation tracker](naga-v3-pro-dock-8k-implementation-plan.md)

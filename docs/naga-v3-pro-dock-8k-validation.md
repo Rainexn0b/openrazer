@@ -1808,10 +1808,126 @@ Artifacts under
 | `phase4-receiver-final-preservation.json` | `61fdad82adcbe3c2708e6d4d39625449cdada26f90c89701077c4e146a65034c` |
 | `phase4-receiver-checkpoint.json` | `c7fa7260abab7dc1eecd80af1fa34f01ce649e05bcd3b0756337598a4b1ab8f4` |
 
+## Phase 4 Guarded Candidate Receiver Lifecycle
+
+Date: 2026-10-25. Status: **async receiver ownership and guarded daemon integration
+implemented**, with default activation still closed. Tested implementation:
+`3a3d868f1ffd8cd94fab15d1abc054f1fad81792`, following the behavior-preserving
+transaction setup/execution extraction `141636da`. All 153 previous Phase 4 tests
+passed with unchanged expectations at the refactor checkpoint. Entry documentation
+is `7ff0e192`; its prior 341-test result is retained, not repeated as new work.
+
+### Shared Async Owner And Actual Daemon Hooks
+
+`misc/receiver_lifecycle.py` owns the actual candidate transaction before a
+discovery worker starts. It shares the daemon's exact epochs, collection, gates,
+serial claims, discovery-worker map and quarantine. Same-epoch registration
+coalesces, and an already committed registration returns its identity without
+another initialization. Outstanding registration admission remains bound at 16
+through Future callbacks. A canceled queued request performs no construction;
+thread construction/start failures balance shared/local ownership.
+
+Exact-epoch detach immediately fences dispatch and construction, then drains on
+an owned worker outside the collection lock. Cleanup failure retains the owner,
+failed release callbacks and claim for explicit detach/shutdown, including raw
+construction quarantine before a service could be returned. There is no automatic
+cleanup retry loop, physical retry, legacy fallback or PID/serial-based retrofit.
+Stale removal preserves replacement records/epochs and a serial claim already
+transferred to a live dock child.
+
+The real daemon now has a private Python-only `_candidate_receivers=True` opt-in;
+the default is **False**, with no CLI/config or package activation. Its guarded
+startup/discovery path queues the candidate owner, and guarded removal/shutdown
+never invokes legacy DPI/mode-querying close. The guarded hotplug selector is
+pure; full matching/construction runs on the worker. Startup retains the normal
+static inventory/permission walk, without waiting for candidate hardware commands.
+Added notifications are scheduled on GLib, deduplicated by exact registration and
+discarded after retirement. Startup retains its no-added-signal policy. Removal
+notifies only after successful cleanup and does not sample legacy persistence.
+
+Shutdown first retires all owned transactions and signals real mode/battery
+workers and queued RPC completions, **before** snapshotting/joining shared workers.
+It then drains outside collection locks; failed managed quarantine is not swept
+independently by the legacy shutdown loop. Default physical discovery/retry,
+endpoint implementations and receiver monitor/battery behavior are unchanged.
+
+### Acceptance And Draft Correction
+
+The **25 new tests** comprise 23 unit/barrier tests and 2 real-daemon private-bus
+tests. Coverage includes coalescing, cancellation, worker/Future callback ownership,
+claim retention, raw-construction and unpublication quarantine, exact replacement
+preservation, legacy collision rejection, source-to-dock transfer/removal safety,
+and shutdown with pending RPC replies but no dispatcher progress.
+
+The private-bus tests start the actual opted-in daemon against temporary driver
+files, with host udev/desktop hooks disabled. They exercise startup, inherited DPI,
+removal/re-add and normal daemon stop. A blocked DPI call runs off GLib; removal
+promptly removes its collection registration and rejects late success while the
+main loop remains responsive, then drains once released. No connected device or
+installed daemon participates in these tests.
+
+The first draft passed 365 tests and 25 repeats of 177 Phase 4 tests. Review then
+added a disappearing-path regression: profile matching could raise on the
+collector/request thread, potentially interrupting unrelated discovery. The
+retained `phase4-receiver-lifecycle-red-event-match.log` reproduces that **new draft**
+error, not a compat defect. Full matching now runs on the worker and reports its
+error through the Future; the corrected final suite includes that regression.
+Earlier reports remain retained and do not substitute for final-source results.
+
+Initial isolated lint also rejected an overly broad `object` annotation for the
+owned transaction. It now names `CandidateReceiverRegistration`; final whole-project
+Pylint passes with the retained isolated Astroid 4.0.4 setup. No system packages
+were changed. Expected injected resource-release warnings are fault-test output,
+not ignored destructor exceptions or acceptance waivers.
+
+### Final Checks And Remaining Gates
+
+| Check | Result |
+| --- | --- |
+| Complete isolated suite | **366 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original compat focused suite | **55 passed** independently |
+| Combined Phase 4 repeats | **25 runs of all 178 tests**, 4,450 passing unittest invocations |
+| Quality | Full Python formatting, strict client/create-fake-device typing (14 files), errors-only pylint, bytecode and whitespace pass |
+| API/settings preservation | All **276 physical profile inventories unchanged**; no new physical registry entry, metadata or polling-choice advertisement |
+| Source/metadata preservation | Direct profile/base endpoints, collection/shared lifecycle, monitor/battery implementations, dock coordinator/settings/adapter, driver, generated metadata and packaging unchanged |
+| Default activation | False-by-default private opt-in checked in source and tests; CLI/config/package activation unchanged |
+| Kernel builds | Retain strict Phase 3 builds for identical driver tree `026ff958541880a26ca9a118c0147faa8d7d2cf2`; no fresh build claimed |
+
+The final 464-file source/script/fixture manifest matches the implementation
+commit byte-for-byte. The checkpoint record binds that commit to the final test,
+repeat, quality and preservation reports and verifies their retained log hashes.
+
+**Reverse handover remains unavailable.** Ordinary detach followed by register
+would open a serial-claim gap. The next transaction must retain the source claim
+through exact child fencing, admitted-work/resource draining and destination
+verification, using the existing dock-slot-before-receiver gate order. This
+checkpoint does not silently compose an unsafe reverse path or activate discovery
+of dock parents/children in production.
+
+Default activation, reverse handover, dock notification/signals/settings RPCs,
+cohort persistence and identity-bound announced DPI remain pending. Package
+manifests/pins and Naga Control are untouched. No install, module load, production
+daemon restart, hardware operation, pairing/scan, push or baseline promotion
+occurred. Compat/v1 remain `26b0eeb5`. Any hardware work still requires an announced
+controlled validation checkpoint.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-25/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-receiver-lifecycle-refactor.json` | `219836c7b8404f9a7c2e0375e6ddfd6d076d98f4aa08fc54b4cbb831878093d9` |
+| `phase4-receiver-lifecycle-red-event-match.json` | `91cea865f67cd440546abc5c4f05aec3af064a771b827f566dd682a920d64dbf` |
+| `phase4-receiver-lifecycle-red-event-match.log` | `13f820002c925827f876d1515b31f59514aaa6e93c6b62dc015970e25e9f1141` |
+| `phase4-receiver-lifecycle-final-tests.json` | `cef16b61726aceb8099385568f7b9a6af47e73f2391c7c86b51e93969089f183` |
+| `phase4-receiver-lifecycle-final-stress.json` | `efdbd84b7e41a7fc4986fbf23174f4485d2aa64a32c32f8c272874c631df0c58` |
+| `phase4-receiver-lifecycle-final-quality.json` | `c8b6653ff8250fb942ad2af5b6c204311871812b38fcaeacb373fbb1d61b4580` |
+| `phase4-receiver-lifecycle-preservation.json` | `4a9c5101b589867a1b18f5c2ec5e9e7de9ecba2a2d7d3c8e3fff24f4904bf877` |
+| `phase4-receiver-lifecycle-checkpoint.json` | `8ed3944658871ac1bb165a1e581e37e7db0544ec9322005e7d74f560619ac78d` |
+
 ## Outstanding Gates
 
-Production candidate receiver selection/registration/removal integration, reverse
-handover, event/signal wiring and activation,
+Default candidate activation, reverse handover, dock event/signal wiring and activation,
 production settings RPC/cohort persistence activation, announced-DPI policy,
 control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers
