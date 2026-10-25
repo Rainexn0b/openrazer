@@ -402,7 +402,9 @@ background operations can be fenced. Retrofitting this protocol to an already
 running legacy `RazerDevice` is not supported. Candidate receiver dispatch and
 background startup must opt in before their first published operation, and must
 coordinate normal removal/shutdown with this owner rather than invoking legacy
-close concurrently. That integration and reverse handover remain unimplemented.
+close concurrently. The explicit candidate implementation below provides that
+cooperation; production event/removal integration and reverse handover remain
+unimplemented.
 
 `ReceiverOperations` is bound once to the exact published source owner. Every
 source RPC and background operation must use its operation context throughout
@@ -457,10 +459,57 @@ it must be recreated on lifecycle/transport change. The strict metadata parser
 rejects a dock tuple against its cached physical receiver VID/PID; a daemon-owner
 generation is not permission to follow another transport blindly.
 
-All source-side acceptance uses a dedicated fully cooperative test service, not
-the production receiver profile. No source receiver is automatically scanned,
-paired, queried, mode-switched or removed by adding these primitives. Production
-receiver enrollment, reverse handover and event/signal wiring are still gates.
+Source-side tests use both a dedicated cooperative service and the actual
+candidate below, with temporary fake driver files only. No source receiver is
+automatically scanned, paired, queried, mode-switched or removed by adding these
+primitives. Production receiver selection, reverse handover and event/signal
+wiring are still gates.
+
+## Explicit Candidate Receiver Ownership
+
+`misc/receiver_candidate.py` supplies `CandidateNagaReceiver`, a non-registry
+subclass of the compat wireless profile. It reuses the actual endpoint bodies,
+mode monitor and battery worker; it does not modify the normal wired/wireless
+classes or retrofit a running receiver. No production selector imports it.
+
+Construction requires `construct_device`'s owned deferred resources, the exact
+original-receiver path/epoch, a pinned control directory and a strict 1–22-byte
+uppercase alphanumeric serial with one terminal LF. Missing, busy or malformed
+serials fail rather than generating an enrollment identity. Attribute access
+stays on the pinned directory even if the original pathname is reused.
+Construction publishes nothing and defers mode writes, workers and all settings
+restores. There is no automatic DPI, polling, brightness or lighting restore.
+
+`CandidateReceiverRegistration` is an explicit **worker-only** transaction. Its
+caller must own the shared per-route gate and the worker lifetime. It reserves
+the serial, enrolls the exact collection record/fence, rechecks serial identity,
+and verifies `3:0` readback when driver mode is requested. It then starts owned
+monitor/battery workers and publishes D-Bus. Partial failure retires only its own
+record and rolls back query-free; failed resource release remains quarantined.
+This is not an asynchronous registration manager or a production udev adapter.
+
+All candidate D-Bus endpoint implementations run on bounded owned workers,
+without changing their external signatures or the Python signatures used by
+effect/restore helpers. Admission allows at most **16 outstanding jobs**, including
+undelivered replies; overflow is `org.razer.Error.Busy`. Cached getters also use
+the operation fence. Direct internal Python calls retain `OSError` cancellation;
+retired D-Bus calls/replies use `org.razer.Error.NotReady`.
+
+Retirement rejects new work and signals monitor/battery stop without acquiring
+the mode mutex, waiting for GLib or doing I/O under the collection lock. Draining
+owns both accepted-but-not-yet-running jobs and already-dispatching success/error
+callbacks, as well as the full real background-worker lifetimes. Queued replies
+are cancelled without waiting for the dispatcher; a late callback can emit only
+NotReady, never a stale success or device command. Unpublication, resource cleanup,
+pin release and claim release/transfer follow the drain outside collection locks.
+Ordinary explicit candidate removal uses the same query-free owner transaction,
+never legacy close-time DPI/mode queries.
+
+The candidate retains physical PID `00E8` and the existing direct settings API.
+It does not gain `getTransportInfo`, supported-poll-rate advertisement, dock
+settings or remapping. The dock child remains metadata-only. Private-bus tests
+exercise actual inherited DPI/polling APIs and handover, including a blocked DPI
+RPC while GLib remains responsive. Fake-file acceptance is not hardware acceptance.
 
 ## Adoption And Scope Boundaries
 
@@ -469,8 +518,9 @@ by themselves implement any phase. Phase 2's internal direct-device lifecycle
 foundation is complete. Phase 4's explicit session boundary, metadata parsing,
 worker-owned lifecycle, metadata-only logical service and explicit async settings
 with requested-only persistence and explicit cooperative receiver-to-dock transfer
-are implemented. Legacy/candidate production receiver enrollment, reverse
-handover, event/signal/settings RPC wiring, cohort persistence activation and
+are implemented, as is the explicit actual candidate receiver owner. Production
+candidate selection/registration/removal integration, reverse handover,
+event/signal/settings RPC wiring, cohort persistence activation and
 Phase 5 consumers remain unimplemented.
 Type and lifecycle tests must accompany those integrations.
 No additional mouse profiles, pairing GUI, automatic scans, remote pins, package

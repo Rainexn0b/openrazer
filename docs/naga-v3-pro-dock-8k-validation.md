@@ -1694,9 +1694,124 @@ Artifacts under
 | `phase4-handover-mutation-exact-enrollment.log` | `a1772c65b88da07333b3251894b167e739683589977fd1c9b75a9765f11d8f0f` |
 | `phase4-handover-mutation-destination-route.log` | `af5dbb912251dd4762fdaeb98b663398501495f8ba80cd02d462f0ab6cf9add2` |
 
+## Phase 4 Actual Candidate Receiver Ownership
+
+Date: 2026-10-25. Status: **explicit actual candidate receiver implemented and
+software-validated**, not production activation or the Phase 4 exit. Tested source:
+`239b9fc34a05f72807739470825c08ac8dd21e10`, following the separately committed
+fixture cleanup-hook refactor `3891310a` and shared-fence/exact-retirement fix
+`fa56e044`. Entry `f9193e4a` passed all 314 existing tests before this work.
+
+### Explicit Construction, Dispatch And Teardown
+
+`misc/receiver_candidate.py` adds a non-registry subclass reusing the actual compat
+wireless endpoint implementations. The original wired/wireless constructors,
+monitor, battery worker and base dispatch are unchanged. Only the candidate
+bypasses eager wireless startup, deferring mode writes, monitor/battery workers
+and all settings restores during unpublished construction. It requires an owned
+deferred resource ledger, exact original-receiver epoch/path, pinned directory,
+and strict real serial; no generated serial can authorize enrollment.
+
+The worker-only `CandidateReceiverRegistration` transaction reserves the serial,
+enrolls the exact collection record/fence, rechecks identity, verifies requested
+driver mode through `3:0` readback, starts owned workers and publishes D-Bus.
+Callers must own the shared per-route gate and construction worker lifetime.
+There is no production selector or asynchronous candidate-registration manager
+invoking this API. It never enrolls an already-running legacy receiver.
+
+Actual inherited D-Bus endpoints run off GLib on owned workers. External D-Bus
+signatures and Python signatures used by effect/restore helpers remain intact.
+Admission is bounded at 16 outstanding jobs, including undelivered callbacks.
+Internal Python calls retain `OSError` cancellation; retired D-Bus completions
+return `org.razer.Error.NotReady`. Cached getters are fenced too.
+
+Retirement is I/O-free: it signals real mode/battery workers without acquiring
+the mode mutex under the collection lock, rejects late work and cancels queued
+replies without waiting for GLib. Drain includes accepted jobs before worker
+operation admission, full background-worker lifetimes, and already-dispatching
+success/error callbacks. Only then may unpublication, query-free cleanup and
+directory/serial-claim release or transfer complete. Stale retirement never
+deletes a newer collection record or epoch. No legacy close-time DPI query or
+mode rewrite is used, including construction/publication rollback.
+
+### Added Acceptance And Draft Failure Evidence
+
+The **27 new tests** comprise 25 unit/barrier tests and 2 actual private-bus tests.
+They exercise inherited DPI/polling APIs, verified mode startup, every dynamic
+wrapper/signature, reply shapes, cached calls, strict serials, directory-path reuse,
+query-free rollback, real monitor/battery draining, worker construction/start
+failures, queue bounds and callback races. A runtime snapshot verifies candidate
+construction changes none of the 276 physical classes' attributes/method tables.
+
+Private-bus tests construct the real candidate against temporary driver files,
+then hand its path/claim to the existing metadata-only dock child. A blocked DPI
+RPC leaves GLib responsive; retirement rejects its late completion and transfer
+waits for source drain. The fresh child reports physical `00A4`, logical `00E8`;
+an old client cannot infer a capability change. No actual receiver was operated.
+
+`phase4-receiver-red-rpc-drain.log` retains two failures in the **new uncommitted
+draft**, not defects attributed to compat: an admitted error callback could
+outlive the operation fence, and an accepted job could be missed before its
+worker entered that fence. The same regressions pass after adding an explicit
+accepted-job drain alongside the operation fence. The red run also passed runtime
+physical-API isolation and real background-worker start-failure rollback checks.
+
+### Final Checks And Preservation
+
+| Check | Result |
+| --- | --- |
+| Entry / final isolated suite | 314 before work; **341 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original compat focused suite | **55 passed** independently |
+| Combined Phase 4 repeats | **25 runs of 153 tests**, 3,825 passing unittest invocations |
+| Quality | Project C/Python formatting, strict client/create-fake-device mypy (14 files), errors-only pylint, bytecode and whitespace pass |
+| API/settings inventory | All **276 physical profiles unchanged**; candidate adds no transport metadata or supported-poll-rate advertisement |
+| Source/metadata preservation | Production selection/discovery/collection, direct profiles/base endpoints, monitor/battery implementations, dock coordinator/settings/adapter, driver, packaging and generated metadata unchanged |
+| Kernel builds | Retain strict Phase 3 builds for identical driver tree `026ff958541880a26ca9a118c0147faa8d7d2cf2`; no fresh module build claimed |
+
+The repeat batch hit its outer shell's 120-second limit after 24 completed passes.
+Those runs/logs were retained unchanged; only iteration 25 was completed separately.
+The interruption record preserves the 24-run report and its hash. No failed or
+skipped test was waived, and the final report contains all 25 successful runs.
+
+System Pylint `4.0.7` declares Astroid `>=4.0.2,<=4.1.dev0`, but installed Astroid
+is `4.3.4`; affected imports crash with an unsupported `asname` inference argument.
+Final **project-wide** lint passed with the same Pylint and isolated Astroid
+`4.0.4`, installed from a retained hashed wheel into an owned temporary directory.
+No system/project package was changed. The earlier targeted lint/environment
+report is retained but does not substitute for the final whole-project result.
+
+The final 461-file source/script/fixture manifest matches the committed source
+byte-for-byte; the checkpoint record binds the pre-commit test reports to that
+commit. Software/fake-file results do not establish RF atomicity, effective
+polling, visual lighting behavior or physical input/remapping acceptance.
+
+**Next:** asynchronous production candidate registration/removal ownership,
+reverse handover, event/signal/settings RPC wiring, cohort persistence activation
+and identity-bound announced DPI. Production activation stays closed. No install,
+module load, production daemon restart, hardware operation, pairing/scan,
+implementation push or baseline promotion occurred. Compat/v1 remain `26b0eeb5`;
+package pins/manifests, Naga Control and unrelated original-checkout work are
+untouched. Any future hardware work still needs an announced controlled checkpoint.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-25/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-receiver-entry.json` | `427f6ee59d9d1ee84e408940b4fdb332988f77f66bf2517d5d63fb023ce8f421` |
+| `phase4-receiver-red-rpc-drain.json` | `9685f05b888e1e1cf5d409f7c55ede9942f237b0166b1b79ae773dd255a9e2fd` |
+| `phase4-receiver-red-rpc-drain.log` | `902c923446bd1883cb87e7cc994811c935ebccb038920aea8c2977c35c47cc95` |
+| `phase4-receiver-final-tests.json` | `fb16f62ab8c34574616b5da92c07503c959b9e41ae14aa115cd7a889f67a259c` |
+| `phase4-receiver-final-stress.json` | `dcf9b8aeb731bd9d4f053b16e7229591cf205c672193a7c00fbc31299a1a3f2b` |
+| `phase4-receiver-stress-interruption.json` | `e64ae5b0862b524c4f62065f7cdfd75a1519d08010832b0df32c188dc2c43e91` |
+| `phase4-receiver-final-quality.json` | `2ce3aabfef5bc8127fe3250e4996e9b80bc595d6614496cdeb9f1c3443c6844a` |
+| `phase4-receiver-final-preservation.json` | `61fdad82adcbe3c2708e6d4d39625449cdada26f90c89701077c4e146a65034c` |
+| `phase4-receiver-checkpoint.json` | `c7fa7260abab7dc1eecd80af1fa34f01ce649e05bcd3b0756337598a4b1ab8f4` |
+
 ## Outstanding Gates
 
-Production receiver cooperative enrollment, reverse handover, event/signal wiring and activation,
+Production candidate receiver selection/registration/removal integration, reverse
+handover, event/signal wiring and activation,
 production settings RPC/cohort persistence activation, announced-DPI policy,
 control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers

@@ -1,13 +1,13 @@
 # Naga V3 Pro Dock And 8 kHz Implementation Plan
 
-Created: 2026-10-20. Last updated: 2026-10-23.
+Created: 2026-10-20. Last updated: 2026-10-25.
 Status: Phases 0–3 complete locally in source/software; Phase 4 in progress.
 Implementation was requested after this plan was created. Installation/hardware
 operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 314 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 341 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -28,8 +28,11 @@ logical child, revalidates identity, and owns replacement/teardown/quarantine.
 Production event hooks remain closed: all existing physical profiles still lack
 the metadata endpoint. The async settings backend now separates durable requested
 intent from registration-scoped observations, with no new production settings
-advertisement. Explicit cooperative receiver-to-dock handover is implemented;
-legacy receivers remain unenrolled and reverse handover is pending. All 126
+advertisement. Explicit cooperative receiver-to-dock handover and an actual
+non-registry candidate receiver owner are implemented. Its inherited APIs use
+bounded async dispatch, exact-registration fencing and owned monitor/battery
+lifetimes, with query-free teardown. Legacy receivers remain unenrolled;
+production candidate selection/removal and reverse handover are pending. All 153
 Phase 4 tests pass 25 repeated runs. These are source/software
 results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
@@ -284,8 +287,13 @@ not a visual or effective-frequency measurement.
   - [x] Explicit cooperative receiver-to-dock path at `90af5766`: verify destination,
     fence/drain source, retain/transfer its claim atomically, reverify/publish child.
     Query-free cleanup and quarantine are covered by scripted/private-bus tests.
-  - [ ] Enroll a candidate receiver dispatch/background owner from the start of
-    registration, then add reverse handover. Legacy dispatch and mode-monitor
+  - [x] Explicit actual candidate receiver transaction enrolls dispatch/background
+    ownership before publication; real inherited APIs, mode/battery workers,
+    bounded off-GLib RPCs and query-free rollback/drain are tested (`239b9fc3`).
+    Separate shared-fence/exact-retirement fix: `fa56e044`; private-fixture
+    cleanup-hook refactor: `3891310a`.
+  - [ ] Add production candidate selection/asynchronous registration/removal
+    coordination, then reverse handover. Legacy dispatch and mode-monitor
     behavior remain untouched; matching PID/serial is not permission to evict them.
 - [ ] Treat temporary I/O failures as unknown, not confirmed disconnection;
   propagate that distinction through kernel and daemon rather than masking errors as zero.
@@ -321,10 +329,12 @@ metadata-only child, not that exit. No existing production discovery path invoke
 them. Futures carry results, but daemon added/removed signals and notification
 scheduling remain unwired. Async settings/requested-only persistence are now
 implemented as explicit backend operations, not advertised RPCs or automatic
-restores. Cooperative handover is opt-in only; production receiver enrollment,
-reverse handover, RPC/cohort persistence activation and announced-DPI policy
-remain pending. No receiver monitor, pairing/scan or remapping is inherited;
-physical profiles retain their exact APIs.
+restores. Cooperative handover is opt-in only. The actual candidate receiver now
+participates through an explicit worker-only transaction, not a default event
+selector. Production receiver registration/removal coordination, reverse handover,
+RPC/cohort persistence activation and announced-DPI policy remain pending.
+The logical dock child inherits no receiver monitor, pairing/scan or remapping;
+ordinary physical profiles retain their exact APIs and startup behavior.
 
 ### Phase 5: Naga Control Settings And Polling
 
