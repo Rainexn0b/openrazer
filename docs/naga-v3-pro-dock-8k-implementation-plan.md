@@ -7,7 +7,7 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 467 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 516 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -27,9 +27,11 @@ client property. An explicit worker-owned coordinator now publishes a metadata-o
 logical child, revalidates identity, and owns replacement/teardown/quarantine.
 Production activation remains closed: all existing physical profiles still lack
 the metadata endpoint. The async settings backend now separates durable requested
-intent from registration-scoped observations, with no new production settings
-advertisement. Explicit cooperative receiver-to-dock handover and an actual
-non-registry candidate receiver owner are implemented. Its inherited APIs use
+intent from registration-scoped observations. A separately opted-in,
+generation-bound settings child/client now uses an explicitly selected isolated
+intent file; no legacy API or default settings advertisement changes. Explicit
+cooperative receiver-to-dock handover and an actual non-registry candidate receiver
+owner are implemented. Its inherited APIs use
 bounded async dispatch, exact-registration fencing and owned monitor/battery
 lifetimes, with query-free teardown. Guarded async candidate registration/removal
 and shutdown now have a private, false-by-default daemon opt-in. Legacy receivers
@@ -39,9 +41,11 @@ physical dock parent now reuses the separately extracted bounded RPC dispatcher;
 its pinned resource/claim lifetime and query-free rollback are software-tested.
 A private false-by-default dock opt-in now owns asynchronous discovery/removal,
 passive notifications, bounded/coalesced verification and exact-identity transport
-signals. Logical children are excluded from legacy physical loops. Default
-activation, settings RPC/cohort persistence and announced-DPI integration remain
-pending. All 279 Phase 4 tests pass 25 repeated runs. These are source/software
+signals. Logical children are excluded from legacy physical loops. The selected
+settings policy is requested-only persistence, no legacy migration and explicit-only
+restore. Storage load precedes parent I/O/publication; storage conflicts also block
+already-persisted restores. Default activation and announced-DPI integration remain
+pending. All 328 Phase 4 tests pass 25 repeated runs. These are source/software
 results only: remaining dock settings integration, candidate packages and physical
 acceptance are still pending. Detailed results and the compiler-version notice
 are retained in the validation record.
@@ -292,11 +296,12 @@ not a visual or effective-frequency measurement.
   preserving existing `getVidPid` semantics rather than disguising the dock as USB `00E8`.
   - [x] Selected metadata encoder, strict native client parser/property and
     private-bus owner-change tests (`eb09580d`). Guarded discovery now publishes
-    the metadata-only child; default advertisement remains disabled. Direct
-    polling and physical profile endpoint inventories are unchanged.
+    the metadata-only or separately opted-in settings child; default advertisement
+    remains disabled. Direct polling and physical profile endpoint inventories are unchanged.
   - [x] Metadata-only logical child service at `ab9016bf`, published only through
     the explicit coordinator; no settings, polling-choice, power or lighting
-    endpoint is advertised. Existing physical profiles remain unchanged.
+    endpoint is advertised by that base class. The opt-in settings subclass below
+    is separate; existing physical profiles remain unchanged.
 - [x] Fence identity changes and serialize exact-serial receiver handover. Do not
   remove another mouse, create duplicate D-Bus objects, or register stale children.
   Exact-record parent/child fencing, replacement, serial collision rejection and
@@ -340,9 +345,21 @@ not a visual or effective-frequency measurement.
     is retained separately from the final 286-test checkpoint.
   - [x] Requested-only candidate persistence at `7bb0aa81`; observations and
     confirmation flags are memory-only. Memory-only default stores claim no durability.
-  - [ ] Select/activate cohort persistence and production settings RPCs; integrate
-    identity-bound announced DPI without overwriting pending intent. The existing
-    metadata-only service, legacy persistence and physical profile APIs are unchanged.
+  - [x] Select isolated, explicit-only candidate persistence: an explicit absolute
+    file path and private owned directory, no migration/default path or automatic
+    restore. Single-owner load/validation precedes parent I/O and settings publication;
+    failed load is sticky, with no fallback/retry. File/lock/directory replacement
+    guards also apply to already-persisted restores. Observations remain memory-only.
+    The behavior-preserving intent-I/O extraction is separately committed at `bfac03dc`.
+  - [x] Add a separately opted-in generation-bound settings RPC subclass and strict
+    native `.dock_settings` client, with bounded asynchronous replies and query-free
+    snapshots. Only this subclass advertises six supported poll rates; no legacy
+    unversioned setters, physical profiles or metadata-only service APIs change.
+    Private `_candidate_dock_settings=False` additionally requires opted-in docks
+    and `_candidate_dock_intent_path`; no CLI/config/default activation is added.
+    Tested settings/cohort/client implementation: `ddbde6b3`.
+  - [ ] Integrate identity-bound announced DPI without overwriting pending intent.
+    The existing unversioned passive DPI file is not authorization or current-state proof.
 - [x] Keep the dock's mode independent. A child's unsupported/no-op mode write
   must not masquerade as verified Naga software mode. Define an explicit capability/result.
   The logical service returns `org.razer.Error.NotSupported` for both mouse mode
@@ -356,15 +373,17 @@ handover, mode semantics, failed writes, persistence, and clean shutdown.
 
 Current Phase 4 checkpoint includes guarded asynchronous dock and receiver
 discovery/removal/shutdown, passive notifications, exact-identity transport signals
-and a metadata-only logical child, not that exit. Both private opt-ins default to
-false, with no CLI/config/default activation. Child controls duplicate verified
-parent pins rather than reopen reusable paths. Watchers and managed work are
+and separately opted-in logical settings, not that exit. All three private boolean
+opt-ins default to false; the intent path defaults to absent, with no CLI/config/default
+activation. Child controls duplicate verified parent pins rather than reopen
+reusable paths. Watchers and managed work are
 fenced before shared worker joins; logical children never enter legacy physical
 effect, persistence or suspend/resume loops. Both explicit handover directions
 are integrated with signals but are never requested by notification events.
-Async settings/requested-only persistence remain explicit backend operations,
-not advertised RPCs or automatic restores. Default activation, settings RPC/cohort
-persistence activation and identity-bound announced-DPI policy remain pending.
+Generation-bound settings RPCs require explicit isolated-file selection and load
+before device I/O/publication. Restores are explicit only; no startup, reconnect,
+notification or handover applies saved requests. Default activation and the
+identity-bound announced-DPI policy remain pending.
 The logical dock child inherits no receiver monitor, pairing/scan or remapping;
 ordinary physical profiles retain their exact APIs and startup behavior.
 

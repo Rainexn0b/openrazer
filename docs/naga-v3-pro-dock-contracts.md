@@ -54,22 +54,24 @@ unknown schemas fail closed. Results contain native Python values. Old proxies
 stay bound to their unique bus owner; a replacement owner with identical metadata
 still requires a fresh client, as exercised on an activation-free private bus.
 
-The selected encoder/client parser and metadata-only logical service are
+The selected encoder/client parser and logical services are
 implemented, **not automatically activated**. No physical device profile exports
 `getTransportInfo`; all existing production clients still see the additive
 capability as false and the property raises `NotImplementedError`. Only explicit
 coordinator registration publishes the logical service; current activation is
-limited to fake tests. Mode/remapping flags describe the selected policy, not
-permission to bypass future route/capture acceptance gates.
+limited to fake tests. The separate settings subclass requires the additional
+explicit opt-in/file policy below. Mode/remapping flags describe the selected
+policy, not permission to bypass future route/capture acceptance gates.
 
 Use existing `getSupportedPollRates`/`supported_poll_rates` for supported choices.
 The baseline direct Naga profiles validate their fixed rate set but do not yet
 export that optional endpoint: client access currently raises
 `NotImplementedError`. Phase 2 preserves this API absence. Adding its
 advertisement later is an explicit additive capability change, not a refactor.
-Direct Naga routes retain `[125, 500, 1000]`; the characterized dock profile can
-offer `[125, 500, 1000, 2000, 4000, 8000]` only after its software and hardware
-gates. Values do not establish effective input frequency without measurement.
+Direct Naga routes retain `[125, 500, 1000]`; only the explicitly opted-in candidate
+settings child advertises `[125, 500, 1000, 2000, 4000, 8000]`. The metadata-only
+child and physical profiles do not gain that endpoint. Default activation and
+hardware acceptance remain gated. Choices do not establish effective input frequency.
 
 An older daemon without transport metadata remains usable for existing direct
 Naga routes through the established VID/PID/capability checks. It cannot enable
@@ -233,7 +235,7 @@ intent; a host setter does not fabricate an unsolicited event.
 ## Explicit Daemon Session Boundary
 
 `daemon/openrazer_daemon/misc/dock_transport.py` implements on-demand access to
-the versioned kernel files. It has no automatic production caller, discovery
+the versioned kernel files. It has no default production caller, internal discovery
 loop, D-Bus object, retry timer or persistence callback. A `DockControl` needs an
 exact registered physical parent record, a matching control-interface path and a
 bookkeeping predicate that checks that exact record. This is not a heuristic for
@@ -271,7 +273,7 @@ mutate requested profile intent or observed settings caches.
 operations must run on owned workers, outside both the collection lock and D-Bus
 dispatch thread. Caller predicates must perform bookkeeping only. The explicit
 worker-owned coordinator below enforces these obligations, identity rechecks,
-serial claims, quarantine and cancellation; production event wiring is still deferred.
+serial claims, quarantine and cancellation; guarded event wiring remains opt-in.
 Constructing/binding/retiring/closing sessions does not query a mouse or change
 mode. No receiver monitor, pairing or scanning is inherited.
 
@@ -317,16 +319,17 @@ subclass. The explicit coordinator alone publishes it. It has cached metadata
 and mode endpoints returning `org.razer.Error.NotSupported`, with no receiver
 monitor, restore, effect sync, power polling, input ownership or cleanup query.
 Driver version is supplied from trusted parent registration, not read on the
-D-Bus thread. Settings, lighting, polling-choice and power methods remain absent.
-Neither normal daemon startup nor any existing physical profile instantiates this
-coordinator/service. Guarded event/signal wiring is described below; default
-production activation remains gated.
+D-Bus thread. This base service has no settings, lighting, polling-choice or power
+methods. The separate settings subclass below does not change that base API.
+Default daemon startup and existing physical profiles do not instantiate either
+logical service. Guarded event/signal wiring remains separately opted in.
 
 ## Async Settings And Requested-Only Persistence
 
 The coordinator now provides explicit `read_setting`, `write_setting` and
 `restore_setting` Futures plus an I/O-free `setting_snapshot`. These are internal
-backend APIs, **not new methods on the metadata-only D-Bus child**. A request
+backend APIs, also used by the separately opted-in settings subclass below, **not
+new methods on the metadata-only D-Bus child**. A request
 captures the exact published registration before queuing, then rechecks ownership,
 availability and the kernel-bound session after waiting and around I/O. Work is
 serialized against discovery/replacement/cleanup on the same parent gate, with at
@@ -360,10 +363,14 @@ Snapshots distinguish `requested`, `revision`, `observed`, `observation_status`,
 confirmed/ACK-delivered on that registration; ACK delivery still has no observed
 effect/colour. A hardware read alone does not clear an unapplied request. Durable
 intent does not mean confirmed hardware state. Memory-only default stores always
-report `requested_persisted = false`.
+report `requested_persisted = false`. For the file-owning candidate, this flag
+remembers successful load/fsynced persistence of the current revision and is
+cleared for all requests when a storage validation/write failure is detected.
+Snapshots perform no file I/O: the flag is not a continuous file-freshness check,
+current path-ownership proof, or authorization to skip validation before restore.
 
 A persistent store requires an explicitly chosen, single-owner candidate file;
-there is **no default path, auto-load, migration or legacy ConfigParser overlay**.
+there is **no default path, implicit legacy load, migration or ConfigParser overlay**.
 The bounded schema is:
 
 ```json
@@ -388,11 +395,111 @@ Queue/start failures retain intent in memory but do not promise durability until
 a later explicit flush/restore or shutdown flush succeeds. No such failure
 schedules an automatic physical retry. Shutdown flushes intent only, never RF.
 
-Production settings RPCs, a cohort-selected path/load policy and legacy profile
-integration remain gated. Test-only `test.fixture` RPCs
-exercise Future completion on GLib; they are not production advertisements. Their
-fake sysfs ABI models outcomes only, not RF framing/readback, which remains the
-separate real-source kernel harness's responsibility.
+The earlier test-only `test.fixture` settings RPCs remain fixtures, not public
+advertisements. The additive candidate interface below now uses the same backend.
+Fake sysfs models outcomes only, not RF framing/readback; that remains the separate
+real-source kernel harness's responsibility. Legacy profile integration is absent.
+
+### Selected Candidate File And Activation Policy
+
+Selected on 2026-10-25: **isolated, explicit-only**. Private embedding arguments
+`_candidate_dock_settings=False` and `_candidate_dock_intent_path=None` keep
+activation closed. Settings require the separate `_candidate_docks=True` opt-in,
+a real boolean settings opt-in, and an explicitly supplied absolute file path.
+A path without the settings opt-in is invalid. There is no CLI/config activation,
+default path, directory creation, legacy migration or automatic restore.
+
+`misc/dock_cohort.py` owns one `DockSettingsCohort` per opted-in dock manager. Its
+constructor is I/O-free. The first managed parent registration starts one owned
+load worker and waits outside collection locks and route gates **before parent
+construction/device I/O or any settings publication**. A missing file means empty
+intent, not a default setting; it is not created until an explicit request needs
+persistence. A blocked load blocks publication; a failed load prevents parent I/O
+and settings advertisement. Its failed Future is retained: fresh parent epochs,
+notifications and corrected file contents cannot cause a silent load retry or
+fallback to a memory/legacy store in that manager. Removal/shutdown fence work
+and drain the load worker before releasing its resources.
+
+The file's existing directory must be owned by the daemon UID and private
+(no group/other permission bits). The final directory/file/lock cannot be symlinks;
+state files must be private, owned, single-link regular files. Configuration and
+legacy persistence aliases are rejected. A pinned directory and exclusive
+nonblocking advisory `.<filename>.lock` ownership are retained until shutdown.
+Reads/writes check directory/lock identity and file device/inode/size/mtime/ctime;
+replacement or permission changes fail closed. Writes use a private temporary in
+the pinned directory, file fsync, atomic replace, directory fsync and replacement
+identity checks. Failed temporaries are removed; detected foreign files are not
+adopted as our successfully written target. File conflicts do not change mouse
+readiness or become `StaleRegistration` errors.
+
+Every explicit write/restore validates storage even when intent was already
+persisted and no file rewrite is needed. Storage failure prevents device writes,
+preserves memory intent and reports persistence unavailable. Shutdown may flush
+requested intent only and reports failure without blocking query-free resource
+release. No event/startup/reconnect/handover applies loaded requests. Only an
+explicit `restoreSetting` (or an explicit new write) can apply them.
+
+Advisory ownership coordinates cooperating daemon owners; it is not a security
+boundary against noncooperating same-UID writers or a filesystem compare-and-swap
+transaction. Snapshots do not monitor external edits, and finite file checks
+cannot eliminate arbitrary concurrent modification between checks and replace.
+
+### Generation-Bound Settings RPC And Native Client
+
+Only `DockNagaSettingsService` adds `razer.device.dock.settings` to the logical
+child; it is not a hardware-registry profile or a physical `RazerDevice` subclass.
+The metadata-only service remains unchanged. No legacy unversioned DPI/polling/
+lighting setter, battery worker, mode success, input grab or remapping is added.
+
+| Method | Input | Output | Meaning |
+| --- | --- | --- | --- |
+| `readSetting` | `ts` | `a{sv}` | Expected daemon generation, setting name; hardware read |
+| `writeSetting` | `tsaq` | `a{sv}` | Expected generation, name, complete unsigned-16 vector |
+| `restoreSetting` | `ts` | `a{sv}` | Explicitly apply the existing requested intent; no missing-value default |
+| `getSettingState` | `ts` | `a{sv}` | Bookkeeping only; no file/device read |
+
+Names and vector constraints are exactly the ten kernel settings above, including
+`mouse_poll_rate`; vectors have at most 16 values. Every call checks exact live
+registration ownership and the caller's nonzero expected generation before
+intent mutation. Backend workers recheck after queueing and around device I/O.
+Errors use `org.razer.Error.InvalidArgument`, `StaleRegistration`, `Busy`,
+`NotSupported`, `NotReady`, `PersistenceUnavailable` or `Unavailable`. File
+`ESTALE` means `PersistenceUnavailable`, not a changed mouse registration.
+
+Every snapshot has exactly these version-1 fields (D-Bus variant value types):
+
+| Fields | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | `u` | `1` |
+| `serial`, `setting` | `s` | Exact mouse serial and requested setting name |
+| `generation` | `t` | Exact daemon registration generation |
+| `has_requested`, `has_observed` | `b` | Presence, not a zero/default value |
+| `requested`, `observed` | `aq` | Complete vectors, empty only when absent |
+| `revision` | `t` | Process-local intent revision, zero only when absent |
+| `observation_status` | `s` | `unknown`, `observed`, `confirmed`, `acknowledged`, `unconfirmed` |
+| `pending`, `requested_persisted` | `b` | Separate applied-on-this-registration and remembered persistence state |
+
+Completion ownership is independent of backend job admission: at most 16 replies
+per service, including queued GLib completions. Retirement cancels queued replies
+without waiting for GLib; already-dispatching native success/error completions
+drain before unpublication. Backend jobs retain their established lifecycle
+ownership, reject stale sessions before I/O, and never wait on queued GLib replies
+while holding a route gate. Storage/RF work stays off the D-Bus thread.
+
+`RazerDevice.has('dock_settings')` requires introspection of transport metadata and
+all four methods. Construction performs no metadata/settings query. Explicit
+`.dock_settings` access validates ready dock transport metadata and returns a
+`DockSettingsClient` bound to that unique bus owner, serial and generation. Retain
+that handle to query intent during unknown readiness; creating a fresh handle
+requires ready transport metadata. Recreate clients after transport/owner changes.
+
+The handle exposes `read`, `write`, `restore` and `state`. Before its first write
+or restore, it checks the snapshot schema with a bookkeeping-only state request
+unless already validated by a successful read/state call. Strict parsing rejects
+missing/extra fields, unknown schemas, wrong integer/array widths (including empty
+arrays), invalid vectors, inconsistent flags and changed identity. Native results
+use Python types, tuples, and `None` for absent requested/revision/observed values.
+This is a local candidate API, not default activation or hardware acceptance.
 
 ## Explicit Cooperative Receiver-To-Dock Handover
 

@@ -2356,10 +2356,144 @@ implementation push or baseline promotion occurred. Compat/v1 remain `26b0eeb5`;
 unrelated checkout work and package pins/manifests are untouched. Announce a
 controlled hardware checkpoint before requesting any connected-device action.
 
+## Phase 4 Isolated Intent Cohort And Generation-Bound Settings
+
+Date: 2026-10-25. Status: **opt-in settings service/client and selected isolated
+file policy implemented and software-validated**, not default activation or the
+full Phase 4 exit. Entry: `bfac03dc`, following accepted discovery documentation
+`397ff333`. The behavior-preserving intent-file I/O extraction is separately
+committed at `bfac03dc`; all **279 existing Phase 4 tests passed unchanged** before
+the functionality was added. Tested implementation:
+`ddbde6b3cdadeb9e5d07935b04ff7a971785eee3`. The exact implementation revision and
+tested source manifest are bound by `phase4-settings-rpc-checkpoint.json`.
+
+### Selected Policy And Owned Startup
+
+The user selected **isolated, explicit-only** persistence: explicitly supplied
+separate candidate file, requested values only, no legacy migration, observations
+memory-only, and restores only on explicit request. Private settings/path options
+default to false/absent, additionally require opted-in docks, and add no CLI/config
+or package activation. Legacy persistence and the metadata-only service are unchanged.
+
+`DockSettingsCohort` allocates without I/O. Before any parent construction/device
+I/O or settings publication, managed registration waits for its one owned load
+worker outside collection locks and route gates. Missing files start empty without
+creating a file or choosing defaults. Failed loads retain a failed Future: even a
+fresh parent epoch or corrected file cannot silently retry or fall back to legacy/
+memory settings. Retirement during load prevents device construction/publication;
+shutdown joins the load worker before closing its file resources.
+
+The existing directory must be private and owned. A pinned directory and exclusive
+advisory lock retain one cooperating owner. Strict file validation rejects symlinks,
+hardlinks, wrong owner/permissions, legacy aliases and malformed state. Directory,
+lock and target replacement checks bracket reads/writes; file writes use a private
+temporary, file fsync, atomic replace, directory fsync and replacement-identity
+checks. Foreign changes are not deliberately adopted or overwritten. Advisory
+locking is not a same-UID adversarial security boundary or atomic file compare-
+and-swap; finite checks do not eliminate arbitrary noncooperating writer races.
+
+The already-persisted restore path also checks storage before its no-change flush
+shortcut. Thus external file changes cannot be skipped merely because a revision
+was previously durable. Detected storage validation/write failures clear remembered
+`requested_persisted` flags, retain intent, perform no device write and report
+`org.razer.Error.PersistenceUnavailable`, not a stale mouse registration. Snapshots
+remain bookkeeping-only, not continuous file-freshness/ownership checks. Storage
+failure does not fabricate a transport change or erase a valid hardware observation.
+Shutdown reports persistence failure while still releasing query-free resources.
+
+Loading, startup, reconnect, notifications and either explicit handover never
+apply saved requests. An explicit restore/new write is required. Loaded requests
+start pending with no observations/ACKs; lighting remains ACK-only with no visual
+readback. The file contains no kernel/daemon generation, observation or success marker.
+
+### Additive Service And Strict Native Handle
+
+Only the separately selected `DockNagaSettingsService` exports
+`razer.device.dock.settings.{readSetting,writeSetting,restoreSetting,getSettingState}`.
+Inputs are expected daemon generation plus setting name (`ts`), with `aq` values
+for write (`tsaq`); outputs are strict version-1 `a{sv}` snapshots. The exact live
+registration/generation is checked before intent mutation. All ten bounded kernel
+vectors are covered; no legacy unversioned mouse setters are retrofitted. Only
+this subclass adds six-rate `getSupportedPollRates`; physical profiles and the
+metadata-only child retain their original APIs. Mode control/remapping stay false.
+
+At most 16 replies include queued GLib completions, independently of the existing
+16-job backend bound. Retirement cancels queued completions without a GLib wait;
+dispatching native completions drain before unpublication. Backend ownership stays
+with its established lifecycle, without a queued-worker/route-gate deadlock.
+Storage/RF operations remain off GLib and outside collection locks.
+
+The introspection-gated `.dock_settings` property constructs an explicit handle
+bound to the unique bus owner, serial and daemon generation. It validates ready
+transport metadata; a retained handle can query intent while readiness is unknown.
+Read/write/restore/state responses reject unknown schemas, changed identities,
+missing/extra fields, invalid vectors, wrong integer/array variant widths (including
+empty arrays) and inconsistent presence/observation flags. Native values use tuples
+and `None`, never missing-value defaults. A bookkeeping-only schema check precedes
+the first write/restore unless a previous read/state already validated it.
+
+### Tests, Sensitivity And Preservation
+
+The **49 new tests** comprise 21 file/startup tests (including four discovery/load
+barriers), 11 actual-service/backend tests, 10 native parser/client tests and seven
+actual-daemon/private-bus tests. They exercise every vector, stale generations,
+blocked/failed load, no fallback/retry, storage ownership/conflicts, directory fsync
+failure, unknown intent, bounded/cancelled replies and dispatching-completion drain.
+Private-bus tests restart separate fake-daemon processes with the same intent file:
+requests reload pending without writes, old unique-owner handles fail, and only
+explicit restore applies the saved request. Blocked physical writes leave GLib
+responsive, and removal rejects late completion. No desktop/system bus, host udev,
+physical HID or connected-device sysfs is used.
+
+Three validation-only in-memory guard omissions are rejected by targeted tests:
+skipping storage validation on a no-change restore, ignoring the expected client
+generation, and omitting the initial cohort-load gate. Each produces exactly one
+intended unittest failure, without changing working files. These are sensitivity
+experiments, not failures attributed to the compat baseline. Initial draft lint
+diagnostics for borrowed fixture fields were fixed with explicit annotations;
+partial pre-annotation repeat logs are retained separately, not accepted as the
+final source-bound repeat evidence.
+
+| Check | Result |
+| --- | --- |
+| Complete isolated suite | **516 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original focused compat suite | **55 passed** independently |
+| Combined Phase 4 repeats | **25 runs of all 328 tests**, 8,200 passing unittest invocations |
+| Quality | Whole-project Python/C formatting, strict typing over **15** client/create-fake-device files, whole-project errors-only Pylint, bytecode and whitespace pass |
+| Physical APIs | All **276 physical profile endpoint/settings inventories unchanged** |
+| Source preservation | All previous tests, physical profiles/base, shared collection/lifecycle, candidate RPC/receiver/handover owners, session adapter, metadata-only service, driver, packaging, scripts and generated metadata/fixtures unchanged |
+| Kernel builds | Retain strict Phase 3 evidence for identical driver tree `026ff958541880a26ca9a118c0147faa8d7d2cf2`; no fresh module build claimed |
+
+Lint uses isolated Pylint 4.0.7/Astroid 4.0.4 and temporary caches; no system
+package changes. The checkpoint binds the **482-file** source/script/fixture
+manifest and verifies accepted log/report hashes against the implementation commit.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-25/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-settings-storage-refactor.json` | `804e8ee3b80df489c0d9ec950b92cef49bac0a7ed0c3789043e61266ccf990b4` |
+| `phase4-settings-rpc-final-tests.json` | `fbbdb0390044c8a969ced259e0949c943805b1c20cb65885d78aaa0e8257ad27` |
+| `phase4-settings-rpc-final-stress.json` | `4bb5edd78a35640d7849dc4ac7092fefcaba47abbcb64f22077cb752ec181e6e` |
+| `phase4-settings-rpc-final-quality.json` | `0eb8f68b933b0a86f713948d616889c52d565edbfaa5ac122f3f5aa57451865f` |
+| `phase4-settings-rpc-final-preservation.json` | `3f418b59a1f272373650d52d2db002ac0c13f79da710d45d69d7f83f8aca346a` |
+| `phase4-settings-rpc-sensitivity.json` | `0f91196e065bae5c94839ec9e71911a84fa08d599c4a574e6dc975e1dc1ed73f` |
+| `phase4-settings-rpc-mutations.py` | `9e48bffbb7080a5102fbe6684f490d25406ba3aab55be2a9f0b456ee930ec876` |
+| `phase4-settings-rpc-validator.py` | `89438a335bc07bb78ca5ef30ccd6aa2a11d7def681462411ca8561fe541dc262` |
+| `phase4-settings-rpc-checkpoint.json` | `9c9d0ffb25c796ccaa7eabd6757f2de1949c578b7cfe4a447cad3d1a315e32a5` |
+
+**Remaining:** identity-bound announced DPI, default activation policy, Naga Control,
+coordinated candidate packaging and all physical acceptance. Phase 4 remains open.
+Nothing was installed/loaded, no production daemon restarted, no connected-device
+action or pairing/scan occurred, and nothing was pushed/promoted. Fake-daemon
+restarts above are private-bus tests only. Compat/v1 remain `26b0eeb5`; unrelated
+checkout work and package pins/manifests are untouched. Announce a controlled
+hardware checkpoint before requesting any connected-device action.
+
 ## Outstanding Gates
 
-Default candidate activation,
-production settings RPC/cohort persistence activation, announced-DPI policy,
+Default candidate activation, identity-bound announced-DPI integration,
 control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers
 or physical firmware behavior. The package recipes' original 55-test manifests and Naga
