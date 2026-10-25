@@ -70,6 +70,13 @@ class ReceiverOperations:
         with self.state.lock:
             self._retired = True
 
+    def checkpoint(self):
+        """Reject new I/O outside an admitted operation or after retirement."""
+        with self.state.lock:
+            if (self._retired or threading.current_thread() not in self._threads
+                    or self._current is None or not self._current()):
+                raise _stale()
+
     def drain(self):
         with self.state.lock:
             if not self._retired:
@@ -147,13 +154,21 @@ class CooperativeReceiver:
     def begin(self, serial):
         with self.state.lock:
             self.check(serial)
-            self._retired = True
-            self.operations.retire()
-            self.epoch.published = False
-            self.state.retire(self.epoch.device_id)
-            del self.collection[self.identity.route.device_id]
+            self.retire()
             # Keep the original claim while operations/unpublication drain and
             # the destination is reverified. No gap allows another constructor.
+
+    def retire(self):
+        """I/O-free exact-record removal, also safe after an external retirement."""
+        with self.state.lock:
+            self._retired = True
+            self.operations.retire()
+            self.epoch.cancelled.set()
+            self.epoch.published = False
+            if self.state.epochs.get(self.epoch.device_id) is self.epoch:
+                self.state.retire(self.epoch.device_id)
+            if self.collection.is_current(self.identity):
+                del self.collection[self.identity.route.device_id]
 
     def _close_resources(self):
         if not self._cleanup.close(self.logger):
