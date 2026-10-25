@@ -637,6 +637,76 @@ pairing change or proof of physical input delivery. There is no automatic return
 production event/RPC selector, pairing/scan, dock input grab, cohort persistence
 migration, restore or default activation added by this API.
 
+## Explicit Guarded Physical Dock Parent
+
+`misc/dock_candidate.py` provides `CandidateMouseDockPro` and an I/O-free
+`CandidateDockRegistration` owner. Neither is a physical registry entry or a
+daemon selector; the legacy `RazerMouseDockPro` profile remains unchanged.
+This checkpoint is the parent foundation, **not dock event integration**.
+
+The embedding caller must own a registration worker and the physical route gate
+through `execute` and cleanup, outside collection locks. The transaction strictly
+matches the original `0003:1532:00A4.*` control-interface path, pins that directory,
+and reads a canonical real dock serial with `O_NOFOLLOW`. It never generates an
+authorization serial. Construction is unpublished and defers mode, brightness
+and effect restores even if legacy startup persistence/dual-boot restore is
+configured. It starts no mouse monitor, battery worker, watcher or child session.
+
+Only after exact epoch/serial-claim/collection enrollment does activation recheck
+the pinned dock serial. The default physical dock has `DRIVER_MODE=False`, so
+activation writes no mode. If the embedding configuration explicitly requests
+driver mode, activation writes and verifies `3:0`, then rechecks the serial before
+publication. This is physical dock mode, not logical mouse mode or RF routing.
+No startup effect/brightness restore is performed by activation.
+
+The inherited physical dock endpoints retain their signatures and semantics,
+including cached brightness/effect getters; they are not new observed-state
+proof. D-Bus calls use the shared bounded `CandidateRPC` dispatcher. All 16
+admission slots include outstanding replies, not only endpoint execution. Internal
+Python endpoint/effect/suspend helpers retain synchronous calls inside the same
+exact-owner admission fence. No mouse DPI, polling, battery, transport metadata,
+pairing or relay endpoint is added to the parent.
+
+The full admitted operation retains the directory pin through the endpoint's
+open/write and completion, rather than merely guarding `get_driver_path`.
+Retirement fences new/nested work without device I/O or mode-mutex waits; it does
+not undo a command already admitted to the kernel. Cleanup waits outside the
+collection lock for admitted work, accepted-but-not-started RPCs and dispatching
+success/error callbacks before unpublication or pin close. Queued GLib replies
+are cancelled without needing the GLib loop to run. Pathname reuse cannot redirect
+operations to a replacement dock or a reused directory FD.
+
+Cleanup never invokes legacy `RazerDevice.close`, reads mouse state, resets mode
+or restores effects. Failed callbacks/claims remain owned in quarantine. A raw
+constructor failure is retained as that exact raw service, including failures
+after serial reservation; explicit cleanup retries only its ledger. Stale owners
+cannot remove a newer collection identity, epoch, foreign quarantine or claim.
+The registration owner is deliberately neither `CooperativeReceiver` nor
+`ReceiverLifecycle`; a dock parent cannot become a receiver handover source or
+destination by sharing the role-neutral admission primitive.
+
+`misc/candidate_rpc.py` was extracted separately from the receiver dispatcher.
+The receiver's `_receiver_jobs`, `_receiver_replies`, `_receiver_idle_add` and
+`_dispatch_receiver` hooks remain available, with unchanged signatures, reply
+shapes, cancellation and admission/drain behavior. The shared helper performs no
+enrollment, route selection or physical-profile mutation.
+
+Next integration must provide owned async parent registration/removal, a private
+false-by-default dock opt-in, stoppable passive `mouse_connected` notification
+handling and bounded/coalesced child verification. It must preserve pinned-parent
+ownership while giving child sessions their own safe lifetime, fence watchers
+and managed work before daemon joins, and keep logical children out of legacy
+physical-device loops. Exact-identity transport-change notifications remain a
+separate gate; unknown state must not produce false removal. Settings RPC/cohort
+persistence and announced-DPI policy remain deferred.
+
+Notification implementation must acknowledge readiness by reading the passive
+`mouse_connected` file, not the RF-verifying `mouse_identity` file. A repeated
+`1\n` notification can represent a changed kernel identity/generation, so equal
+passive values alone cannot justify dropping verification. Conversely, identity
+confirmation can itself notify `mouse_connected`; coalescing needs explicit
+self-notification/race tests rather than an unbounded verification retry loop.
+
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not
@@ -646,7 +716,9 @@ worker-owned lifecycle, metadata-only logical service and explicit async setting
 with requested-only persistence and explicit cooperative receiver-to-dock transfer
 are implemented, as are the actual candidate receiver and guarded asynchronous
 daemon receiver registration/removal/shutdown integration and explicit held-claim
-reverse handover. Default activation, dock event/signal/settings RPC wiring, cohort persistence activation and
+reverse handover. The explicit guarded physical dock parent and shared bounded
+dispatcher are implemented but not selected by the daemon. Default activation,
+dock event/signal/settings RPC wiring, cohort persistence activation and
 Phase 5 consumers remain unimplemented.
 Type and lifecycle tests must accompany those integrations.
 No additional physical registry profiles, pairing GUI, automatic scans, remote pins, package

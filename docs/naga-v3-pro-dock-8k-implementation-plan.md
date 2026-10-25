@@ -7,7 +7,7 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 396 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 431 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -34,8 +34,11 @@ bounded async dispatch, exact-registration fencing and owned monitor/battery
 lifetimes, with query-free teardown. Guarded async candidate registration/removal
 and shutdown now have a private, false-by-default daemon opt-in. Legacy receivers
 remain unenrolled; explicit held-claim reverse handover is now implemented with
-joint worker ownership and gate-free admitted-settings drain. Default activation
-and dock event/RPC integration remain pending. All 208
+joint worker ownership and gate-free admitted-settings drain. An explicit guarded
+physical dock parent now reuses the separately extracted bounded RPC dispatcher;
+its pinned resource/claim lifetime and query-free rollback are software-tested.
+It has no daemon caller or watcher. Default activation and dock event/RPC
+integration remain pending. All 243
 Phase 4 tests pass 25 repeated runs. These are source/software
 results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
@@ -272,6 +275,12 @@ not a visual or effective-frequency measurement.
     failure-path fix at `c69993bb`, including pathname-reuse regressions.
   - [x] Worker-owned explicit discovery/publication and parent/child teardown at
     `648273b1`, using shared claims, generations, rollback and quarantine.
+  - [x] Explicit non-registry physical dock parent at `918afcc5` with strict pinned serial,
+    exact epoch/claim ownership, bounded async inherited dock APIs, deferred
+    startup writes and query-free cleanup/quarantine. No child/watcher starts.
+    The receiver dispatcher extraction is separate at `354fc31a`; its 208
+    pre-existing Phase 4 tests pass unchanged. Parent registration still requires
+    an external worker/physical route-gate owner, not a new daemon selector.
   - [ ] Wire production parent/notification events and added/removed signals;
     no default discovery/activation path instantiates the coordinator yet.
 - [ ] Export explicit dock/child identity metadata and transport capabilities,
@@ -345,7 +354,9 @@ implemented as explicit backend operations, not advertised RPCs or automatic
 restores. Cooperative handover is opt-in only. The actual candidate receiver now
 participates through a worker-owned coordinator and guarded daemon startup/event/
 removal/shutdown path, not a default event selector. Both explicit handover
-directions are implemented. Default activation, dock event/signals, RPC/cohort
+directions and the explicit guarded physical dock parent are implemented. The
+parent transaction is not yet under an async daemon discovery/removal owner.
+Default activation, dock event/signals, RPC/cohort
 persistence activation and announced-DPI policy remain pending.
 The logical dock child inherits no receiver monitor, pairing/scan or remapping;
 ordinary physical profiles retain their exact APIs and startup behavior.

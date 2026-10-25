@@ -2055,6 +2055,152 @@ Artifacts under
 | `phase4-reverse-preservation.json` | `be4cbe5119758cde74dadea7c50ee8d709349f44bd9a10624a6699a034bb4855` |
 | `phase4-reverse-checkpoint.json` | `48103c5181dd6b64bb2a267c7ab7572541b917778b6b87f7a3385efcf2c5be44` |
 
+## Phase 4 Guarded Physical Dock Parent Foundation
+
+Date: 2026-10-25. Status: **explicit parent transaction implemented**, not dock
+event/signal integration or the Phase 4 exit. Entry: `1cba40a2`. The receiver's
+bounded async RPC machinery was first extracted separately at `354fc31a`; all
+208 existing Phase 4 tests passed unchanged at that behavior-preserving refactor.
+Receiver signatures, private dispatch hooks and admission/drain semantics remain
+intact. This does not refactor or activate daemon discovery.
+Tested implementation: `918afcc5870fa9506cda3ebab91576eedb814713`.
+
+### Explicit Ownership And Pin Lifetime
+
+`misc/dock_candidate.py` adds a non-registry `CandidateMouseDockPro` and I/O-free
+`CandidateDockRegistration` owner. The embedding caller must own the worker and
+physical route gate through execution/cleanup, without collection locks across
+I/O. There is no daemon caller, dock opt-in, watcher, timer or child construction
+in this checkpoint. Existing receiver and dock-child lifecycles are unchanged.
+
+The transaction matches the original `0003:1532:00A4.*` control-interface path,
+pins its directory and strictly reads the real dock serial with `O_NOFOLLOW`.
+Unpublished construction skips mode/brightness/effect startup writes, including
+configured legacy persistence and dual-boot restores. It starts no mouse monitor,
+battery worker or input grab. Serial claims use the shared lifecycle map, never a
+generated authorization serial or a second serial map.
+
+After exact epoch/claim/collection enrollment, activation verifies the pinned
+serial again. Default `DRIVER_MODE=False` produces no mode write. An explicitly
+configured physical dock driver mode is written as `3:0` and read back, with
+another serial verification before publication. No automatic brightness/effect
+restore occurs. Mouse mode, RF pairing/routing and physical input delivery are
+not established by physical dock mode.
+
+Existing physical lighting, matrix, metadata and mode APIs retain their signatures
+and semantics. Cached brightness/effect getters remain cached; this is not an
+observed-state upgrade. D-Bus endpoints run on bounded owned RPC workers; all 16
+slots include undelivered replies. Internal effect/suspend helpers use the same
+admission fence synchronously. No mouse DPI/polling/battery, transport metadata,
+supported-poll-rate, relay or pairing endpoint is added to the parent.
+
+The full admitted endpoint retains its physical directory pin through open/write
+and completion. A check only at `get_driver_path` is insufficient: after that
+check an admitted open must not target a closed/reused FD. Retirement performs
+bookkeeping only, without mode-mutex waits, and rejects new/nested work. It cannot
+undo an already-admitted kernel command. Cleanup drains accepted-but-not-started
+RPCs and dispatching success/error completions before unpublication or pin close,
+without collection locks. Queued GLib replies cancel without requiring GLib to run.
+Pinned operations never follow a reused physical pathname to a replacement dock.
+
+Teardown never calls legacy device close, queries mouse state, resets mode or
+restores settings. Failed callbacks/claims remain owned for explicit query-free
+retry. Constructor failures, including failure after serial reservation, retain
+the exact raw service/pin rather than replacing it with an empty owner. Exact
+identity/epoch/claim and quarantine checks preserve replacement records and
+foreign cleanup owners. The dock owner is neither a cooperative receiver nor a
+receiver lifecycle; sharing the role-neutral admission primitive does not make
+the parent eligible for either receiver handover role.
+
+### Focused And Sensitivity Coverage
+
+The **35 new tests** comprise 33 unit/barrier tests and 2 private-bus tests.
+Unit/barrier tests cover unpublished write-free construction, strict serials,
+serial symlinks, path/interface rejection, default and explicit mode behavior,
+before-activation serial changes, registry/endpoint-table preservation, physical
+lighting payloads, collision rejection, pathname reuse, exact stale retirement,
+publication failure, raw constructor quarantine and explicit retry. They also
+cover the 16-slot bound, thread creation/start failure, accepted-but-not-started
+RPCs, cancelled queued replies, dispatching success/error callbacks and a blocked
+open/write retaining its pin through retirement.
+
+The private-bus fixture uses the actual candidate parent and Python client,
+temporary driver files and an activation-free bus. It verifies physical PID
+`00A4`, inherited lighting/brightness, absent mouse capabilities and a responsive
+GLib loop during blocked physical I/O. Explicit retirement rejects the late I/O;
+fixture teardown drains owned jobs/pins. This is not an actual-daemon discovery
+or notification-watcher acceptance test; those remain to be implemented.
+
+`phase4-dock-parent-mutation-pin-drain` is a validation-only in-memory omission
+of the parent's operation/job drain. The pin-lifetime barrier rejects it because
+cleanup escapes before the admitted open/write finishes. No working source file
+is mutated and no accepted-source failure is waived.
+
+`phase4-dock-parent-red-foreign-quarantine` retains a separate **new-draft** red
+regression: failed cleanup could overwrite a foreign quarantine record. Its test
+is attached in memory to the draft harness before being retained in the accepted
+suite. The final owner preserves the foreign record while retaining its own
+failed callbacks, including raw-constructor failures. The retained
+`phase4-dock-parent-accepted-sensitivity.json` reruns that original reproduction
+green and the pin-drain mutation red against the accepted source manifest. This
+finding is not attributed to the immutable compat baseline. Earlier 429-test/
+241-test-per-repeat reports are superseded by the final checkpoint, not reused
+as evidence for the two additional quarantine regressions or their refined
+implementation.
+
+### Accepted Checks
+
+| Check | Result |
+| --- | --- |
+| Complete isolated suite | **431 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original focused compat suite | **55 passed** independently |
+| Combined Phase 4 repeats | **25 runs of all 243 tests**, 6,075 passing unittest invocations |
+| Quality | Full Python formatting, strict typing over 14 existing client/create-fake-device files, whole-project errors-only Pylint, bytecode and whitespace pass |
+| API preservation | All **276 physical profile endpoint/settings inventories unchanged**, including runtime parent-construction checks |
+| Source preservation | All previous tests, daemon/CLI/activation, physical profiles/base, shared collection/lifecycle, forward/reverse owners, dock child/session/settings and existing generated metadata/fixtures unchanged |
+| Kernel builds | Retain strict Phase 3 builds for identical driver tree `026ff958541880a26ca9a118c0147faa8d7d2cf2`; no fresh module build claimed |
+
+Lint uses isolated Pylint 4.0.7/Astroid 4.0.4 and temporary caches, not the
+incompatible installed Astroid combination. No system package is changed.
+The final **471-file** source/script/fixture manifest matches the tested source
+commit byte-for-byte. The checkpoint verifies every accepted test/repeat/quality
+and sensitivity log hash and binds that source revision to its artifact reports.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-25/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-parent-rpc-refactor-final.json` | `a76c06d745ece3c37f62e57e6a444bf69b627f3495511435456c7569fa6aee11` |
+| `phase4-dock-parent-accepted-tests.json` | `9bb4209a72afb5d08d582cd192552aefbd233adb8a79b66f028ee81e4ccf1364` |
+| `phase4-dock-parent-accepted-stress.json` | `3170714eeefd75b29647e6c25e5101024c60c900fd058715c7898fe8d88454f2` |
+| `phase4-dock-parent-accepted-quality.json` | `4663957a44b421fa927b0e83dbf4f01d135d0c84f89f843871dc5f41ee722ba9` |
+| `phase4-dock-parent-accepted-preservation.json` | `7f7f249ca96f2ea6e782dd14cd0b619aea2b49ea91d8aa7065e49a057bf14941` |
+| `phase4-dock-parent-accepted-sensitivity.json` | `a8488e21fe404bafd028c46736267fb05ac7684a7572372fea3e4ce7d667933f` |
+| `phase4-dock-parent-red-foreign-quarantine.py` | `087913dc7b513ab52bf989b30915e606016f14f46208533c3cc313f8d21a545f` |
+| `phase4-dock-parent-red-foreign-quarantine.json` | `ddee116968d02c6fa4d91ffea9fd522e073db5a295052c5191835e4b9aa4ced5` |
+| `phase4-dock-parent-red-foreign-quarantine.log` | `327063b02a4a3c999bb3d929df10f14cca99bc5fb5c6428c6199ae4f092def74` |
+| `phase4-dock-parent-mutation-pin-drain.py` | `934b4040f4cc79a4f0a36298bb7d823e6b2582af3f9cf4fc3c174baee1e332b9` |
+| `phase4-dock-parent-checkpoint.json` | `633b56cd7cb13d6f4c207c095a54af2875b96d1f625fd4e62e9b700fe51277e6` |
+
+### Remaining Integration And Limits
+
+The next parent/event work needs an async registration/removal/shutdown owner,
+private false-by-default dock selection, passive `mouse_connected` notifications,
+bounded/coalesced verification and exact-identity transport-change signals. Passive
+readiness acknowledgement must not perform a live RF identity query. Repeated
+up values can represent a new generation, while identity confirmation can itself
+notify the passive file; both need explicit coalescing/self-notification tests.
+Unknown child state must retain registration/claim without false removal.
+
+Logical children still need exclusion from legacy physical effect, persistence
+and suspend/resume loops. Watchers/managed work must be fenced before daemon joins.
+Settings RPCs, cohort persistence/restore policy and identity-bound announced DPI
+remain deferred. Naga Control, candidate packaging and hardware acceptance are
+unchanged gates. No installation, module load, daemon restart, hardware operation,
+pairing/scan, implementation push or baseline promotion is performed here. Announce
+a controlled hardware checkpoint before requesting any connected-device action.
+
 ## Outstanding Gates
 
 Default candidate activation, dock event/signal wiring and activation,
