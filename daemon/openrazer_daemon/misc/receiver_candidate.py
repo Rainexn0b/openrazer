@@ -419,9 +419,16 @@ class CandidateReceiverRegistration:
     """
 
     def __init__(self, state, collection, epoch, **kwargs):
+        self._initialize(state, collection, epoch)
+        self._register(**kwargs)
+
+    def _initialize(self, state, collection, epoch):
         self.state, self.collection, self.epoch = state, collection, epoch
         self.service = self.owner = None
         self._resources = ConstructionResources()
+
+    def _register(self, **kwargs):
+        state, collection, epoch = self.state, self.collection, self.epoch
         try:
             self.service = construct_device(
                 CandidateNagaReceiver, epoch=epoch,
