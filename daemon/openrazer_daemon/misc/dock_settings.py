@@ -174,6 +174,7 @@ class DockSettingsStore:
         if self.path is None:
             return  # Memory-only stores never claim durable requested state.
         with self._file_lock:
+            self._check_storage()
             with self._lock:
                 if self._persisted == self._revision:
                     return
@@ -191,6 +192,9 @@ class DockSettingsStore:
     def _read_payload(self):
         with self.path.open('rb') as stream:
             return stream.read(_MAX_BYTES + 1)
+
+    def _check_storage(self):
+        """Optional owned-file validation, including a no-change flush/restore."""
 
     def _write_payload(self, payload):
         descriptor, name = tempfile.mkstemp(prefix='.' + self.path.name + '.', dir=self.path.parent)

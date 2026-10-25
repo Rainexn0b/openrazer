@@ -235,6 +235,9 @@ class DockLifecycle:
             self.state.retire(child.epoch.device_id)
         if child.session is not None:
             child.session.retire()
+        retire_settings = getattr(child.service, 'retire_settings', None)
+        if callable(retire_settings):
+            retire_settings()  # Cancel queued GLib replies, never wait under this lock.
         if child.identity is not None and self.collection.is_current(child.identity):
             del self.collection[child.identity.route.device_id]
             self.changed(False, child.identity)

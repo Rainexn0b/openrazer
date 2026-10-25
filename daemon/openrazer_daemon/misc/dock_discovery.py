@@ -46,7 +46,7 @@ class _Entry:
 
 
 class DockDiscovery:
-    def __init__(self, state, collection, *, logger=None, changed=None, watcher_factory=DockNotifications):
+    def __init__(self, state, collection, *, logger=None, changed=None, watcher_factory=DockNotifications, settings_cohort=None):
         self.state, self.collection = state, collection
         self.logger = logger or logging.getLogger('razer.dock')
         self._changed = changed
@@ -54,8 +54,10 @@ class DockDiscovery:
         self._entries, self._workers = {}, set()
         self._verifications = set()
         self._stopping = False
+        self.settings_cohort = settings_cohort
         self.children = DockLifecycle(state, collection, self._child, control_factory=self._control,
-                                      logger=self.logger, changed=self._change)
+                                      logger=self.logger, changed=self._change,
+                                      settings=None if settings_cohort is None else settings_cohort.store)
 
     def _change(self, added, identity):
         if self._changed is not None:
@@ -67,6 +69,11 @@ class DockDiscovery:
             if entry is None or entry.retired:
                 raise DiscoveryCancelled()
             version = entry.version
+        if self.settings_cohort is not None:
+            if not self.settings_cohort.loaded:
+                raise DiscoveryCancelled()
+            from openrazer_daemon.dbus_services.dock_settings import DockNagaSettingsService
+            return DockNagaSettingsService(session, ready, version, self.children)
         return DockNagaService(session, ready, version)
 
     @staticmethod
@@ -185,6 +192,8 @@ class DockDiscovery:
     def _register(self, entry, kwargs):
         executed = False
         try:
+            if self.settings_cohort is not None:
+                self.settings_cohort.start().result()  # Load outside either route gate and before device I/O.
             with self.state.gate(entry.epoch.device_id):
                 entry.registration.execute(**kwargs)
                 executed = True
@@ -307,6 +316,8 @@ class DockDiscovery:
     def begin_close(self):
         with self.state.lock:
             self._stopping = True
+            if self.settings_cohort is not None:
+                self.settings_cohort.retire()
             self.children.begin_close()
             for entry in self._entries.values():
                 self._retire(entry)
@@ -314,6 +325,7 @@ class DockDiscovery:
     def close(self):
         with self.state.lock:
             if (threading.current_thread() in self._workers or threading.current_thread() in self.children._workers
+                    or (self.settings_cohort is not None and self.settings_cohort._worker is threading.current_thread())
                     or any(entry.watcher is not None and entry.watcher.thread is threading.current_thread() for entry in self._entries.values())):
                 raise RuntimeError('Dock discovery cannot drain its own worker/callback')
             self.begin_close()
@@ -328,5 +340,11 @@ class DockDiscovery:
                 self._cleanup(entry)
             except Exception as error:
                 self.logger.warning('Could not drain managed dock: %s', error)
+                complete = False
+        if self.settings_cohort is not None:
+            try:
+                self.settings_cohort.close()
+            except Exception as error:
+                self.logger.warning('Could not release candidate intent file: %s', error)
                 complete = False
         return complete

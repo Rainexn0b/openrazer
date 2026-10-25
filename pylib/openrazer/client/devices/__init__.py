@@ -6,6 +6,7 @@ from openrazer.client.fx import RazerFX as _RazerFX
 from xml.etree import ElementTree as _ET
 from openrazer.client.macro import RazerMacro as _RazerMacro
 from openrazer.client.transport import TransportInfo, parse_transport_info as _parse_transport_info
+from openrazer.client.dock_settings import DockSettingsClient
 
 
 class RazerDevice(object):
@@ -48,6 +49,8 @@ class RazerDevice(object):
             'firmware_version': True,
             'serial': True,
             'transport_info': self._has_feature('razer.device.misc', 'getTransportInfo'),
+            'dock_settings': self._has_feature('razer.device.misc', 'getTransportInfo') and self._has_feature(
+                'razer.device.dock.settings', ('readSetting', 'writeSetting', 'restoreSetting', 'getSettingState')),
             'brightness': self._has_feature('razer.device.lighting.brightness'),
 
             'battery': self._has_feature('razer.device.power', 'getBattery'),
@@ -268,6 +271,16 @@ class RazerDevice(object):
         if not self.has('transport_info'):
             raise NotImplementedError()
         return _parse_transport_info(self._dbus_interfaces['device'].getTransportInfo(), self._serial, (int(self._vid), int(self._pid)))
+
+    @property
+    def dock_settings(self) -> DockSettingsClient:
+        """Explicit candidate handle, bound to this live transport generation."""
+        if not self.has('dock_settings'):
+            raise NotImplementedError()
+        info = self.transport_info
+        if info['transport'] != 'mouse_dock_pro':
+            raise ValueError('Candidate settings require a verified dock child')
+        return DockSettingsClient(self._dbus, self._serial, info['generation'])
 
     def _get_available_features(self) -> dict[str, list[str]]:
         introspect_interface = _dbus.Interface(self._dbus, 'org.freedesktop.DBus.Introspectable')

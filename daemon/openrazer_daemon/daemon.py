@@ -56,13 +56,22 @@ class RazerDaemon(DBusService):
     * disableTurnOffOnScreensaver - Pauses the run loop on the screensaver thread
     """
 
-    def __init__(self, verbose=False, log_dir=None, console_log=False, run_dir=None, config_file=None, persistence_file=None, test_dir=None, *, _candidate_receivers=False, _candidate_docks=False):
+    def __init__(self, verbose=False, log_dir=None, console_log=False, run_dir=None, config_file=None, persistence_file=None, test_dir=None, *, _candidate_receivers=False, _candidate_docks=False, _candidate_dock_settings=False, _candidate_dock_intent_path=None):
 
         # Private embedding/test opt-in only. No CLI/config/default activation.
-        if type(_candidate_receivers) is not bool or type(_candidate_docks) is not bool:
+        if any(type(flag) is not bool for flag in (_candidate_receivers, _candidate_docks, _candidate_dock_settings)):
             raise ValueError('Candidate opt-ins must be booleans')
+        if _candidate_dock_settings:
+            from openrazer_daemon.misc.dock_cohort import validate_path
+            if not _candidate_docks:
+                raise ValueError('Candidate settings require candidate dock discovery')
+            validate_path(_candidate_dock_intent_path)
+        elif _candidate_dock_intent_path is not None:
+            raise ValueError('Candidate intent path requires explicit settings opt-in')
         self._candidate_receivers_requested = _candidate_receivers
         self._candidate_docks_requested = _candidate_docks
+        self._candidate_dock_settings_requested = _candidate_dock_settings
+        self._candidate_dock_intent_path = _candidate_dock_intent_path
 
         setproctitle.setproctitle('openrazer-daemon')  # pylint: disable=no-member
 
@@ -546,7 +555,13 @@ class RazerDaemon(DBusService):
             self._candidate_receiver_lifecycle = ReceiverLifecycle(self._lifecycle, self._razer_devices, logger=self.logger)
         if getattr(self, '_candidate_docks_requested', False):
             from openrazer_daemon.misc.dock_discovery import DockDiscovery
-            self._candidate_dock_discovery = DockDiscovery(self._lifecycle, self._razer_devices, logger=self.logger, changed=self._candidate_devices_changed)
+            cohort = None
+            if getattr(self, '_candidate_dock_settings_requested', False):
+                from openrazer_daemon.misc.dock_cohort import DockSettingsCohort
+                cohort = DockSettingsCohort(self._lifecycle, self._candidate_dock_intent_path,
+                                            forbidden_paths=(getattr(self, '_config_file', None), getattr(self, '_persistence_file', None)))
+            self._candidate_dock_discovery = DockDiscovery(self._lifecycle, self._razer_devices, logger=self.logger,
+                                                           changed=self._candidate_devices_changed, settings_cohort=cohort)
 
     def _uses_candidate_dock(self, device, device_class=None):
         if getattr(self, '_candidate_dock_discovery', None) is None:
@@ -1035,7 +1050,7 @@ class RazerDaemon(DBusService):
             autosave.close()
 
         if docks is not None and not docks.close():
-            self.logger.warning('Candidate dock resources remain owned at shutdown')
+            self.logger.warning('Candidate dock shutdown incomplete: resources or requested intent could not drain')
         if candidates is not None and not candidates.close():
             self.logger.warning('Candidate receiver resources remain quarantined at shutdown')
 
