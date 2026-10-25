@@ -48,6 +48,9 @@ class LifecycleFixture(dbus.service.Object):
     def bootstrap(self):
         self.manager.refresh(self.parent, self.root).result(5)
 
+    def close_fixture(self):
+        return self.manager.close()
+
     def control(self, *args):
         fixture = self
 
@@ -132,7 +135,7 @@ def run_fixture(ready, fixture_class=LifecycleFixture):
             loop.run()
         finally:
             if fixture is not None:
-                if not fixture.manager.close():
+                if not fixture.close_fixture():
                     raise RuntimeError('Logical service cleanup did not drain')
                 if fixture.state.workers or fixture.state.claims or fixture.state.quarantined:
                     raise RuntimeError('Logical service shutdown leaked ownership')
