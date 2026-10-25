@@ -7,7 +7,7 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 366 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 396 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -33,7 +33,9 @@ non-registry candidate receiver owner are implemented. Its inherited APIs use
 bounded async dispatch, exact-registration fencing and owned monitor/battery
 lifetimes, with query-free teardown. Guarded async candidate registration/removal
 and shutdown now have a private, false-by-default daemon opt-in. Legacy receivers
-remain unenrolled; default activation and reverse handover are pending. All 178
+remain unenrolled; explicit held-claim reverse handover is now implemented with
+joint worker ownership and gate-free admitted-settings drain. Default activation
+and dock event/RPC integration remain pending. All 208
 Phase 4 tests pass 25 repeated runs. These are source/software
 results only: dock daemon/client integration, candidate packages, and physical acceptance are still
 pending. Detailed results and the
@@ -297,9 +299,15 @@ not a visual or effective-frequency measurement.
     shutdown coordination; private Python opt-in only, no CLI/config activation.
     Default legacy dispatch and mode-monitor behavior remain unchanged (`3a3d868f`).
     Transaction setup/execution extraction is separately committed at `141636da`.
-  - [ ] Add reverse handover with a held source claim and dock-before-receiver
-    gate order. Matching PID/serial is never permission to evict a legacy receiver;
-    ordinary detach/register is not a safe reverse-transfer transaction.
+  - [x] Explicit held-claim reverse handover at `452ce063`: pinned receiver
+    preparation, exact source fencing, gate-free admitted-settings/callback drain,
+    query-free source cleanup, atomic claim transfer and verified receiver startup.
+    All acquisitions use dock-before-receiver order; both managers own the worker
+    through Future callbacks. Separate construction/enrollment refactor: `7f93a97a`.
+    Matching PID/serial never permits eviction of a legacy receiver; ordinary
+    detach/register is not used as a transfer.
+  - [ ] Wire coordinated production dock discovery/transport-change signals and
+    explicit handover request selection; neither direction is automatic.
 - [ ] Treat temporary I/O failures as unknown, not confirmed disconnection;
   propagate that distinction through kernel and daemon rather than masking errors as zero.
   The explicit adapter/coordinator preserve raw errors, keep unknown children
@@ -336,9 +344,9 @@ but dock lifecycle signals and notification scheduling remain unwired. Async set
 implemented as explicit backend operations, not advertised RPCs or automatic
 restores. Cooperative handover is opt-in only. The actual candidate receiver now
 participates through a worker-owned coordinator and guarded daemon startup/event/
-removal/shutdown path, not a default event selector. Default activation, reverse
-handover, dock event/signals, RPC/cohort persistence activation and announced-DPI
-policy remain pending.
+removal/shutdown path, not a default event selector. Both explicit handover
+directions are implemented. Default activation, dock event/signals, RPC/cohort
+persistence activation and announced-DPI policy remain pending.
 The logical dock child inherits no receiver monitor, pairing/scan or remapping;
 ordinary physical profiles retain their exact APIs and startup behavior.
 

@@ -1925,9 +1925,139 @@ Artifacts under
 | `phase4-receiver-lifecycle-preservation.json` | `4a9c5101b589867a1b18f5c2ec5e9e7de9ecba2a2d7d3c8e3fff24f4904bf877` |
 | `phase4-receiver-lifecycle-checkpoint.json` | `8ed3944658871ac1bb165a1e581e37e7db0544ec9322005e7d74f560619ac78d` |
 
+## Phase 4 Explicit Held-Claim Reverse Handover
+
+Date: 2026-10-25. Status: **explicit dock-to-receiver return implemented and
+software-validated**, not automatic firmware switching, production dock activation
+or the Phase 4 exit. Tested source:
+`452ce063c972f1b4329bd58578c7ffd26645e04f`, after the separate construction/
+enrollment extraction `7f93a97a`. All 178 previous Phase 4 tests passed unchanged
+at that refactor. Entry is `47730b19`; the preceding 366-test evidence is retained.
+
+### Held Ownership, Ordered Gates And Source Drain
+
+`DockLifecycle.return_to_receiver` delegates to `misc/dock_return.py`. Only an
+explicit request with the exact registered dock child/claim, shared receiver
+lifecycle and current unclaimed original-receiver epoch can start it. Copied
+records, foreign managers, active discovery/cleanup and live/pending/quarantined
+receiver routes fail closed. No PID/serial collision silently evicts a receiver.
+There is no default event/RPC selector for return, and the daemon is unchanged.
+
+The worker acquires dock-slot then receiver gates, rechecks ownership, and
+constructs the actual receiver inertly on a pinned directory. Strict serial
+reads must match the source before surrender. Preparation reserves no serial,
+publishes nothing, writes no mode and starts no worker/restore. A serial string
+alone cannot publish the prepared service. Destination ownership is rechecked
+through preparation, not only at request entry or after source cleanup.
+
+Surrender fences the exact dock child/session and invalidates its observations,
+while retaining its serial claim in the shared map. The transaction exclusively
+owns that retired child's ledger/claim. It releases **both** route gates before
+waiting for admitted source settings jobs, including queued jobs and their Future
+callbacks. Queued stale settings can therefore enter the dock gate and reject
+their I/O. Returns requested from a source setting worker/callback are rejected
+rather than permitting a self-drain wait.
+
+After reacquiring dock-slot then receiver gates, the transaction unpublishes and
+drains the source query-free without releasing its claim, then rechecks the pinned
+receiver serial. Atomic claim transfer to the exact current unpublished receiver
+epoch precedes enrollment, verified requested `3:0` mode startup, background
+workers and publication. Other constructors never see a free-serial interval.
+Both lifecycle managers and the shared worker map own the same worker through
+Future callbacks. Ordinary refresh/register do not coalesce behind the return.
+
+Parent detach cancels pending work promptly, then waits for transaction cleanup
+outside the dock gate. Shutdown of either manager also cancels/joins without a
+gate cycle. After commit, the receiver is independent of its former dock parent.
+A fully drained former forward receiver owner can be forgotten without I/O for
+an explicit receiver/dock/receiver round trip; live owners are never pruned.
+
+Failure before surrender preserves the source. Failure afterward never republishes
+it or performs an automatic restore. Successful cleanup permits releasing the
+appropriate held/transferred claim; failed source or destination cleanup retains
+the exact owner, callbacks and claim in quarantine. Explicit resource-release
+retry is query-free; a failed release is not silently retried in the same request.
+Requested serial-keyed intent remains pending without importing observations or
+an 8 kHz setting into the direct receiver. No dock query, pairing/scan, remapping,
+firmware-route switch or settings restore is part of return.
+
+### Acceptance And Draft Red Evidence
+
+The **30 new tests** include 28 unit/barrier tests and 2 private-bus tests. They
+cover claim continuity, queued settings/callback drain without either gate,
+exact source/destination replacement, serial disagreement before/after surrender,
+pinned pathname reuse, mode-write cancellation, source/destination quarantine,
+thread creation/start failure, joint Future callback ownership, parent independence
+and shutdown of either manager. Actual inherited receiver DPI/polling/mode APIs
+remain intact; no metadata or supported-poll-rate advertisement is added.
+
+Private-bus tests use the actual metadata-only dock service and candidate receiver
+against temporary driver files. They exercise return, forward handover and a
+second return on the same owner/object path with fresh clients and generations.
+GLib remains responsive while source unpublication blocks; the source claim stays
+held and the receiver is not published early. Old clients do not acquire the
+replacement transport's capabilities implicitly. No connected hardware participates.
+
+The retained `phase4-reverse-red-destination-collision.log` reproduces a **new draft**
+bug: a destination record installed during preparation could be rejected only
+after surrendering the still-valid source. The final checkpoint rejects this
+collision before surrender and preserves both the source and foreign record.
+This is not attributed to the compat baseline.
+
+A separate validation-only in-memory mutation prematurely releases the source
+claim immediately after fencing. The continuity barrier test rejects it with the
+expected missing-claim failure. Its script, log and hashes are retained; no working
+file was mutated, no failure was waived, and this is harness-sensitivity evidence,
+not a defect in the accepted source.
+
+### Final Checks And Limits
+
+| Check | Result |
+| --- | --- |
+| Complete isolated suite | **396 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original compat focused suite | **55 passed** independently |
+| Combined Phase 4 repeats | **25 runs of all 208 tests**, 5,200 passing unittest invocations |
+| Quality | Full Python formatting, strict client/create-fake-device typing (14 files), whole-project errors-only pylint, bytecode and whitespace pass |
+| API preservation | All **276 physical profile endpoint/settings inventories unchanged**; physical registry and metadata-only child API unchanged |
+| Source preservation | Daemon activation/CLI, physical profile/base endpoints, shared collection/lifecycle, original monitor/battery implementations, dock kernel adapter/settings store, driver, packaging and generated metadata unchanged |
+| Kernel builds | Retain strict Phase 3 builds for identical driver tree `026ff958541880a26ca9a118c0147faa8d7d2cf2`; no fresh module build claimed |
+
+Final lint uses Pylint 4.0.7 with isolated Astroid 4.0.4 and a temporary cache;
+the incompatible installed Astroid combination was not used, and no system package
+was changed. The final 467-file source/script/fixture manifest matches the tested
+implementation commit byte-for-byte. The checkpoint binds that commit to reports
+and verifies every final test/repeat/quality log hash.
+
+These are host ownership/software results, not proof of firmware-atomic routing,
+effective polling, physical input delivery or visual lighting state. Default
+activation, dock events/transport-change signals, settings RPCs, cohort persistence
+and identity-bound announced DPI remain pending, as do Naga Control, coordinated
+candidate packages and all hardware acceptance. No install, module load, production
+daemon restart, hardware operation, pairing/scan, implementation push or baseline
+promotion occurred. Compat/v1 remain `26b0eeb5`; unrelated checkout work and package
+pins/manifests are untouched. Announce a controlled checkpoint before any future
+hardware action.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-25/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-reverse-refactor.json` | `52402fff0e074cb260bdebbb3a798c5e673cccbbe146dfe033896244741ca709` |
+| `phase4-reverse-red-destination-collision.json` | `9c5401dfd7043a3c2052a0cc78314ebf360e5004fd986ed9e34bf2a473d319d4` |
+| `phase4-reverse-red-destination-collision.log` | `c8e2a305eebe37dbea37e48f6629cbad2844b82859dc99c9f106e10851b66e7a` |
+| `phase4-reverse-mutation-held-claim.json` | `6c2c7b943f9d7421cdfb93f102aae2460de291e5c99a972397593aba93a199ad` |
+| `phase4-reverse-mutation-held-claim.py` | `b79ef05ec9d68f740466da8ab016275d13660236f22d2598283ed733e4fd5e71` |
+| `phase4-reverse-mutation-held-claim.log` | `d73aca1fd704192371c5abab2bcfecf888637c91d8e61352b62203d893b88252` |
+| `phase4-reverse-final-tests.json` | `d03627aab9e39b584a12032e2c11d3c903dc07b7b91dc1b587ab9535bab9ae6d` |
+| `phase4-reverse-final-stress.json` | `0d88b0371a76c232aa7012f5192d82a37d950af76be0cd39249a7815fe95cea1` |
+| `phase4-reverse-final-quality.json` | `f96a6b968fd60a110e7c1a3456a6d6fe635cbd59e779607d48deec970cf70999` |
+| `phase4-reverse-preservation.json` | `be4cbe5119758cde74dadea7c50ee8d709349f44bd9a10624a6699a034bb4855` |
+| `phase4-reverse-checkpoint.json` | `48103c5181dd6b64bb2a267c7ab7572541b917778b6b87f7a3385efcf2c5be44` |
+
 ## Outstanding Gates
 
-Default candidate activation, reverse handover, dock event/signal wiring and activation,
+Default candidate activation, dock event/signal wiring and activation,
 production settings RPC/cohort persistence activation, announced-DPI policy,
 control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers

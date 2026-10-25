@@ -404,7 +404,8 @@ background startup must opt in before their first published operation, and must
 coordinate normal removal/shutdown with this owner rather than invoking legacy
 close concurrently. The explicit candidate implementation below provides that
 cooperation; guarded receiver event/removal integration is described below.
-Reverse handover and dock event activation remain unimplemented.
+Explicit reverse handover is described below; dock event activation remains
+unimplemented.
 
 `ReceiverOperations` is bound once to the exact published source owner. Every
 source RPC and background operation must use its operation context throughout
@@ -462,8 +463,8 @@ generation is not permission to follow another transport blindly.
 Source-side tests use both a dedicated cooperative service and the actual
 candidate below, with temporary fake driver files only. No source receiver is
 automatically scanned, paired, queried, mode-switched or removed by adding these
-primitives. Production receiver selection, reverse handover and event/signal
-wiring are still gates.
+primitives. Default production activation and dock event/signal wiring are still
+gates; no event automatically requests either handover direction.
 
 ## Explicit Candidate Receiver Ownership
 
@@ -558,12 +559,83 @@ driver files, disabled host udev/desktop hooks and no installed daemon activatio
 The normal receiver mode monitor, physical endpoint implementations and physical
 registry remain unchanged.
 
-This does not provide reverse handover. Returning from a dock must preserve the
-source claim through exact child fencing, admitted-work/resource drain and
-destination verification, retaining the existing **dock-slot gate before receiver
-gate** order. Composing ordinary detach and register would open a claim gap and
-is not an accepted substitute. No automatic return, pairing, firmware-route
-switch, dock event registration, cohort persistence migration or restore is added.
+The explicit reverse transaction below uses this same owner. Ordinary detach
+followed by register is not a transfer: it would open a serial-claim gap.
+
+## Explicit Held-Claim Dock-To-Receiver Return
+
+`DockLifecycle.return_to_receiver(identity, receivers, epoch, **kwargs)` returns
+a Future through `misc/dock_return.py`. It requires the exact registered dock
+child identity/claim, a `ReceiverLifecycle` sharing the same state and collection,
+and a current, unclaimed original-receiver route/epoch. Copied identities, legacy
+receiver records, foreign managers, busy source discovery/cleanup, pending receiver
+retries and quarantined routes fail before any destination command. Ordinary
+refresh/register calls do not coalesce behind an explicit return.
+
+The jointly owned worker follows this order:
+
+1. Acquire the **dock-slot gate, then the receiver gate**. Recheck both owners.
+   Match the receiver control interface on the worker, pin its directory, and
+   construct the actual candidate without reserving the serial or enabling mode,
+   settings restores, background workers or D-Bus publication. Repeated strict
+   serial reads must match the dock source serial. A destination route claimed
+   during preparation fails before surrender; a serial string alone cannot
+   publish a prepared candidate.
+2. Under the collection lock, fence/detach only that source child, retire its
+   settings/session admissions and invalidate its observations. Keep its serial
+   claim held. The return transaction exclusively owns the retired child's
+   resource ledger/claim; normal parent cleanup cannot release them independently.
+3. Release **both** route gates, then wait for all previously admitted source
+   setting jobs and their Future callbacks. Queued jobs need the dock gate to
+   observe retirement and reject stale I/O. No collection lock or route gate is
+   held across this wait. A return requested from a source setting worker/callback
+   is rejected, rather than permitting it to wait for its own drain.
+4. Reacquire dock-slot then receiver gates, recheck all ownership, and unpublish/
+   drain the dock child's query-free resource ledger **without releasing its
+   serial claim**. Reverify the pinned receiver identity after source cleanup.
+   Atomically transfer the held claim to the exact current unpublished receiver
+   epoch; another constructor never gets a free-serial interval.
+5. Enroll and activate the prepared receiver only after that transfer. Normal
+   candidate serial checks and requested driver-mode `3:0` readback verification
+   still apply. Start owned background workers, publish D-Bus, and commit the
+   receiver identity to its lifecycle owner. The returned receiver then becomes
+   independent of the former dock parent.
+
+Both lifecycle managers and the shared worker set own the same worker through its
+Future callbacks. Thread creation/start failures balance every owner and leave
+the unused destination epoch retryable. Reverse work counts toward the receiver
+registration bound. Neither manager may synchronously shut down from its own
+transfer callback. Every acquisition/reacquisition uses the same gate order as
+forward handover; neither gate is held while draining admitted settings callbacks.
+
+Parent removal or either manager's shutdown can cancel a pending return without
+I/O under collection locks. Parent detach waits for transaction cleanup **before**
+taking the dock gate. Destination detach uses its own exact owner. Once return
+commits, later removal of the old dock parent does not retire the independent
+receiver. A fully drained former receiver owner with no claim, quarantine or
+callbacks can be forgotten to allow an explicit receiver/dock/receiver round trip;
+no live receiver is evicted to make room.
+
+Failure before surrender leaves the dock child/claim intact. Failure after
+surrender never republishes the child, switches pairing or restores settings.
+Successful resource release permits releasing the appropriate held/transferred
+claim; failed release retains the exact source or destination owner, failed
+callbacks and claim in quarantine. A failed release is not silently retried in
+the same return request. Explicit detach/cleanup/shutdown may retry resource
+release only, without device queries or writes. Pathname reuse cannot redirect
+the already prepared receiver's pinned identity/settings operations.
+
+Serial-keyed requested intent is retained without importing dock observations,
+confirmed flags or an 8 kHz setting into the receiver. No automatic DPI, polling,
+scroll or lighting restore runs. The receiver retains physical PID `00E8` and its
+unchanged direct APIs; the dock remains physical `00A4` with a metadata-only
+logical `00E8` child. Same-owner object-path reuse does not update an existing
+client's cached transport/capabilities: recreate clients after a handover.
+
+This is a host ownership transaction, not firmware-atomic serial routing, a
+pairing change or proof of physical input delivery. There is no automatic return,
+production event/RPC selector, pairing/scan, dock input grab, cohort persistence
+migration, restore or default activation added by this API.
 
 ## Adoption And Scope Boundaries
 
@@ -573,8 +645,8 @@ foundation is complete. Phase 4's explicit session boundary, metadata parsing,
 worker-owned lifecycle, metadata-only logical service and explicit async settings
 with requested-only persistence and explicit cooperative receiver-to-dock transfer
 are implemented, as are the actual candidate receiver and guarded asynchronous
-daemon receiver registration/removal/shutdown integration. Default activation,
-reverse handover, dock event/signal/settings RPC wiring, cohort persistence activation and
+daemon receiver registration/removal/shutdown integration and explicit held-claim
+reverse handover. Default activation, dock event/signal/settings RPC wiring, cohort persistence activation and
 Phase 5 consumers remain unimplemented.
 Type and lifecycle tests must accompany those integrations.
 No additional physical registry profiles, pairing GUI, automatic scans, remote pins, package
