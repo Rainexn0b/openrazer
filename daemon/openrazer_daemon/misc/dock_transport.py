@@ -142,10 +142,10 @@ def parse_response(data, setting=None):
 
 
 class _Sysfs:
-    def __init__(self, path, serial):
+    def __init__(self, path, serial, *, directory=None):
         self.path = Path(path)
         self.serial = serial
-        self._directory = None
+        self._directory = directory  # An optional already-owned, verified pin.
 
     @staticmethod
     def _file(directory, name, mode):

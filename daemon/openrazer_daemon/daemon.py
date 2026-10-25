@@ -56,12 +56,13 @@ class RazerDaemon(DBusService):
     * disableTurnOffOnScreensaver - Pauses the run loop on the screensaver thread
     """
 
-    def __init__(self, verbose=False, log_dir=None, console_log=False, run_dir=None, config_file=None, persistence_file=None, test_dir=None, *, _candidate_receivers=False):
+    def __init__(self, verbose=False, log_dir=None, console_log=False, run_dir=None, config_file=None, persistence_file=None, test_dir=None, *, _candidate_receivers=False, _candidate_docks=False):
 
         # Private embedding/test opt-in only. No CLI/config/default activation.
-        if type(_candidate_receivers) is not bool:
-            raise ValueError('Candidate receiver opt-in must be a boolean')
+        if type(_candidate_receivers) is not bool or type(_candidate_docks) is not bool:
+            raise ValueError('Candidate opt-ins must be booleans')
         self._candidate_receivers_requested = _candidate_receivers
+        self._candidate_docks_requested = _candidate_docks
 
         setproctitle.setproctitle('openrazer-daemon')  # pylint: disable=no-member
 
@@ -349,6 +350,8 @@ class RazerDaemon(DBusService):
         self.logger.debug('Writing persistence config')
 
         for device in devices:
+            if getattr(device.dbus, 'DEVICE_ROLE', 'physical') == 'logical':
+                continue
             self._persistence[device.dbus.storage_name] = {}
             if 'set_dpi_xy' in device.dbus.METHODS or 'set_dpi_xy_byte' in device.dbus.METHODS:
                 dpi_x = int(device.dbus.dpi[0])
@@ -407,14 +410,16 @@ class RazerDaemon(DBusService):
         Suspend all devices
         """
         for device in self._razer_devices:
-            device.dbus.suspend_device()
+            if getattr(device.dbus, 'DEVICE_ROLE', 'physical') != 'logical':
+                device.dbus.suspend_device()
 
     def resume_devices(self):
         """
         Resume all devices
         """
         for device in self._razer_devices:
-            device.dbus.resume_device()
+            if getattr(device.dbus, 'DEVICE_ROLE', 'physical') != 'logical':
+                device.dbus.resume_device()
 
     def get_serial_list(self):
         """
@@ -433,7 +438,8 @@ class RazerDaemon(DBusService):
         """
         # Todo perhaps move logic to device collection
         for device in self._razer_devices.devices:
-            device.dbus.effect_sync = enabled
+            if getattr(device.dbus, 'DEVICE_ROLE', 'physical') != 'logical':
+                device.dbus.effect_sync = enabled
 
     def get_sync_effects(self):
         """
@@ -445,7 +451,8 @@ class RazerDaemon(DBusService):
         result = False
 
         for device in self._razer_devices.devices:
-            result |= device.dbus.effect_sync
+            if getattr(device.dbus, 'DEVICE_ROLE', 'physical') != 'logical':
+                result |= device.dbus.effect_sync
 
         return result
 
@@ -496,6 +503,8 @@ class RazerDaemon(DBusService):
                     if not test_mode:
                         double_device = False
                         for alt_device in self._razer_devices:
+                            if getattr(alt_device.dbus, 'DEVICE_ROLE', 'physical') == 'logical':
+                                continue
                             if device_match in alt_device.device_id and alt_device.device_id != sys_name and sys_path in alt_device.dbus.additional_interfaces:
                                 self.logger.warning('BUG: Device %s has already been found with interface %s. Skipping', sys_name, alt_device.device_id)
                                 double_device = True
@@ -528,9 +537,87 @@ class RazerDaemon(DBusService):
         self._stopping = False
         self._candidate_receiver_lifecycle = None
         self._candidate_receiver_announced = {}
+        self._candidate_dock_discovery = None
+        self._candidate_dock_announced = {}
+        self._candidate_changes = {}
+        self._candidate_change_queued = False
         if getattr(self, '_candidate_receivers_requested', False):
             from openrazer_daemon.misc.receiver_lifecycle import ReceiverLifecycle
             self._candidate_receiver_lifecycle = ReceiverLifecycle(self._lifecycle, self._razer_devices, logger=self.logger)
+        if getattr(self, '_candidate_docks_requested', False):
+            from openrazer_daemon.misc.dock_discovery import DockDiscovery
+            self._candidate_dock_discovery = DockDiscovery(self._lifecycle, self._razer_devices, logger=self.logger, changed=self._candidate_devices_changed)
+
+    def _uses_candidate_dock(self, device, device_class=None):
+        if getattr(self, '_candidate_dock_discovery', None) is None:
+            return False
+        from openrazer_daemon.hardware.accessory import RazerMouseDockPro
+        return ((device_class is RazerMouseDockPro or (device_class is None and RazerMouseDockPro in self._device_classes))
+                and re.fullmatch(r'0003:1532:00A4\.[0-9A-F]{4}', device.sys_name, re.ASCII) is not None)
+
+    def _candidate_devices_changed(self, added, identity):
+        # Lifecycle hooks are I/O-free, under the collection lock. Bound queued
+        # GLib work by route, not by notification volume or retired generations.
+        with self._device_lock:
+            if self._stopping:
+                return
+            self._candidate_changes[identity.route.device_id] = (added, identity)
+            if self._candidate_change_queued:
+                return
+            self._candidate_change_queued = True
+
+        def notify():
+            signals = []
+            with self._device_lock:
+                pending = list(self._candidate_changes.values())
+                self._candidate_changes.clear()
+                self._candidate_change_queued = False
+                if self._stopping:
+                    return False
+                tables = (self._candidate_receiver_announced, self._candidate_dock_announced)
+                for adding, record in pending:
+                    key = record.route.device_id
+                    if adding:
+                        if not self._razer_devices.is_current(record):
+                            continue
+                        for table in tables:
+                            for route, previous in list(table.items()):
+                                if previous is not record and (previous.serial == record.serial or route == key):
+                                    del table[route]
+                                    signals.append(False)
+                        table = tables[0] if record.route.parent_serial is None and ':00E8.' in key else tables[1]
+                        if table.get(key) is not record:
+                            table[key] = record
+                            signals.append(True)
+                    else:
+                        for table in tables:
+                            if table.get(key) is record:
+                                del table[key]
+                                signals.append(False)
+            for adding in signals:
+                if adding:
+                    self.device_added()
+                else:
+                    self.device_removed()
+            return False
+        GLib.idle_add(notify)
+
+    def _queue_candidate_dock(self, device, epoch, additional_interfaces, device_number):
+        with self._device_lock:
+            future = self._candidate_dock_discovery.register(
+                epoch, device_path=device.sys_path, device_number=len(self._razer_devices) if device_number is None else device_number,
+                config=self._config, persistence=self._persistence, testing=self._test_dir is not None,
+                additional_interfaces=additional_interfaces, additional_methods=[], unknown_serial_counter=self._unknown_serial_counter)
+
+        def completed(result):
+            try:
+                result.result()
+            except DiscoveryCancelled:
+                pass
+            except Exception as error:
+                self.logger.warning('Could not register candidate dock: %s', error)
+        future.add_done_callback(completed)
+        return future  # Deferred startup publishes through the same added hook.
 
     def _uses_candidate_receiver(self, device, device_class=None):
         if getattr(self, '_candidate_receiver_lifecycle', None) is None:
@@ -551,6 +638,9 @@ class RazerDaemon(DBusService):
             with self._device_lock:
                 if self._razer_devices.is_current(identity):
                     self._candidate_receiver_announced[identity.route.device_id] = identity
+            return
+        if getattr(self, '_candidate_dock_discovery', None) is not None:
+            self._candidate_devices_changed(added, identity if added else removed_identity)
             return
 
         def notify():
@@ -690,6 +780,8 @@ class RazerDaemon(DBusService):
         epoch = _epoch if _epoch is not None else self._lifecycle.observe(device)
         if epoch is None:
             return False
+        if self._uses_candidate_dock(device, _device_class):
+            return self._queue_candidate_dock(device, epoch, additional_interfaces, _device_number)
         if self._uses_candidate_receiver(device, _device_class):
             return self._queue_candidate_receiver(device, epoch, additional_interfaces, _startup, _device_number)
         with self._lifecycle.gate(device.sys_name):
@@ -717,6 +809,8 @@ class RazerDaemon(DBusService):
                         with self._device_lock:
                             device_match = device.sys_name.split('.')[0]
                             for sibling in self._razer_devices:
+                                if getattr(sibling.dbus, 'DEVICE_ROLE', 'physical') == 'logical':
+                                    continue
                                 if device_match in sibling.device_id and sibling.device_id != device.sys_name:
                                     if device.sys_path not in sibling.dbus.additional_interfaces:
                                         sibling.dbus.additional_interfaces.append(device.sys_path)
@@ -745,6 +839,10 @@ class RazerDaemon(DBusService):
         with self._device_lock:
             if self._stopping:
                 return
+            docks = getattr(self, '_candidate_dock_discovery', None)
+            dock_epoch = None if docks is None else docks.epoch_for_route(device.sys_name)
+            if dock_epoch is not None:
+                return docks.detach(dock_epoch)
             candidates = getattr(self, '_candidate_receiver_lifecycle', None)
             candidate_epoch = None if candidates is None else candidates.epoch_for_route(device.sys_name)
             if candidate_epoch is not None:
@@ -852,7 +950,7 @@ class RazerDaemon(DBusService):
             if epoch is None:
                 return
             device = DiscoveryEvent(device, epoch)
-        if self._uses_candidate_receiver(device):
+        if self._uses_candidate_receiver(device) or self._uses_candidate_dock(device):
             return self._add_device(device, additional_interfaces=additional_interfaces)
         with self._device_lock:
             epoch = device.epoch
@@ -921,6 +1019,9 @@ class RazerDaemon(DBusService):
             candidates = getattr(self, '_candidate_receiver_lifecycle', None)
             if candidates is not None:
                 candidates.begin_close()
+            docks = getattr(self, '_candidate_dock_discovery', None)
+            if docks is not None:
+                docks.begin_close()
             retries = [pending_retry[1] for pending_retry in self._pending_device_retries.values()]
             self._pending_device_retries.clear()
             workers = set(self._lifecycle.workers) | set(retries)
@@ -933,6 +1034,8 @@ class RazerDaemon(DBusService):
         if autosave is not None:
             autosave.close()
 
+        if docks is not None and not docks.close():
+            self.logger.warning('Candidate dock resources remain owned at shutdown')
         if candidates is not None and not candidates.close():
             self.logger.warning('Candidate receiver resources remain quarantined at shutdown')
 
@@ -963,6 +1066,8 @@ class RazerDaemon(DBusService):
         for epoch, device in list(self._lifecycle.quarantined.items()):
             if candidates is not None and candidates.owns(epoch):
                 continue  # Its exact owner retains failed callbacks/claims.
+            if docks is not None and docks.owns(epoch):
+                continue
             if release_device(device, rollback=True, logger=self.logger):
                 with self._device_lock:
                     self._lifecycle.quarantined.pop(epoch, None)

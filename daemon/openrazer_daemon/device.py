@@ -266,5 +266,5 @@ class DeviceCollection(object):
         :type msg: tuple
         """
         for child in list(self._id_map.values()):
-            if child is not active_child:
+            if child is not active_child and getattr(child.dbus, 'DEVICE_ROLE', 'physical') != 'logical':
                 child.notify_child(msg)

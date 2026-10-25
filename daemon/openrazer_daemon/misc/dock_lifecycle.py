@@ -63,7 +63,7 @@ class _Parent:
 
 
 class DockLifecycle:
-    def __init__(self, state, collection, child_factory, *, control_factory=DockControl, logger=None, settings=None):
+    def __init__(self, state, collection, child_factory, *, control_factory=DockControl, logger=None, settings=None, changed=None):
         self.state = state
         self.collection = collection
         self._child_factory = child_factory
@@ -73,6 +73,19 @@ class DockLifecycle:
         self._workers = set()
         self._stopping = False
         self._settings = DockSettingsStore() if settings is None else settings
+        self._changed = changed
+
+    def changed(self, added, identity):
+        # Hook is bookkeeping-only, called under the shared lock. Consumers may
+        # queue exact-identity signals, never I/O, callbacks or synchronous drains.
+        if self._changed is not None:
+            self._changed(added, identity)
+
+    def owns(self, epoch):
+        with self.state.lock:
+            return any(epoch is child.epoch for entry in self._parents.values()
+                       for child in [entry.child, *entry.retiring, None if entry.returning is None else entry.returning.child]
+                       if child is not None)
 
     @property
     def settings(self):
@@ -224,6 +237,7 @@ class DockLifecycle:
             child.session.retire()
         if child.identity is not None and self.collection.is_current(child.identity):
             del self.collection[child.identity.route.device_id]
+            self.changed(False, child.identity)
         if child.identity is not None:
             self.settings.invalidate(child.identity)
         entry.retiring.append(child)
@@ -329,6 +343,7 @@ class DockLifecycle:
                     self._check(entry)
                     epoch.check()
                     receiver.begin(target.serial)
+                    self.changed(False, receiver.identity)
                     entry.receivers.append(receiver)
                 with self.state.gate(receiver.identity.route.device_id):
                     if not receiver.drain():
@@ -366,6 +381,7 @@ class DockLifecycle:
                 self.collection.add(device_id, target.serial, service, route=route)
                 child.identity = self.collection[device_id].identity
                 epoch.published, child.available = True, True
+                self.changed(True, child.identity)
             return child.identity
         except BaseException:
             if child is not None:
@@ -538,14 +554,19 @@ class DockLifecycle:
             if self._parents.get(entry.identity.route.device_id) is entry:
                 del self._parents[entry.identity.route.device_id]
 
+    def begin_close(self):
+        """I/O-free fence before a daemon snapshots or joins shared workers."""
+        with self.state.lock:
+            self._stopping = True
+            for entry in self._parents.values():
+                self._retire_parent(entry)
+
     def close(self):
         with self.state.lock:
             if threading.current_thread() in self._workers:
                 raise RuntimeError('Dock shutdown must run outside its own workers/callbacks')
-            self._stopping = True
+            self.begin_close()
             entries = list(self._parents.values())
-            for entry in entries:
-                self._retire_parent(entry)
             workers = list(self._workers)
         for worker in workers:
             if worker is not threading.current_thread():

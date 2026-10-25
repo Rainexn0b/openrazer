@@ -15,6 +15,8 @@ from openrazer_daemon.misc.transport import naga_transport_info_dbus
 
 
 class DockNagaService(DBusService):
+    DEVICE_ROLE = 'logical'
+
     def __init__(self, session, ready, driver_version):
         if not callable(ready) or type(driver_version) is not str or not driver_version:
             raise ValueError('A dock child needs readiness and cached driver version')

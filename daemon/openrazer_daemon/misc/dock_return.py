@@ -164,6 +164,7 @@ class _DockReturn:
             registration.owner.check(identity.serial)
             self.destination.identity = identity
             self.committed = True
+            self.docks.changed(True, identity)
             return identity
 
     def _rollback(self):

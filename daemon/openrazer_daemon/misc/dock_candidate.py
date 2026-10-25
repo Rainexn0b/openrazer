@@ -21,6 +21,7 @@ from openrazer_daemon.hardware.accessory import RazerMouseDockPro
 from openrazer_daemon.hardware.device_base import DeviceNotReadyError
 from openrazer_daemon.misc.candidate_rpc import CandidateRPC, add_async_method
 from openrazer_daemon.misc.device_lifecycle import ConstructionResources, DiscoveryCancelled, construct_device, own_cleanup, release_device
+from openrazer_daemon.misc.dock_transport import DockControl, _Sysfs
 from openrazer_daemon.misc.receiver_handover import ReceiverOperations
 
 
@@ -141,6 +142,33 @@ class CandidateMouseDockPro(RazerMouseDockPro):
         self._dock_stopped.set()
         self._dock_stage = 'retired'
         self._dock_rpc.cancel_replies()
+
+    def create_dock_control(self, parent, current):
+        """Give child sessions their own pin, never reopen a reusable pathname."""
+        io = None
+        try:
+            with self._dock_call():
+                if parent is not self._parent.identity or self._read_dock_serial() != parent.serial:
+                    raise OSError(errno.ESTALE, 'Dock parent changed before session creation')
+                io = _Sysfs(self._dock_epoch.sys_path, parent.serial, directory=os.dup(self._dock_directory))
+                control = DockControl(self._dock_epoch.sys_path, parent, current, io=io)
+            return control
+        except BaseException:
+            if io is not None:
+                io.close()
+            raise
+
+    def open_dock_notification(self):
+        """Worker-only passive attribute FD, independently owned by the watcher."""
+        descriptor = None
+        try:
+            with self._dock_call():
+                descriptor = os.open('mouse_connected', os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=self._dock_directory)
+            return descriptor
+        except BaseException:
+            if descriptor is not None:
+                os.close(descriptor)
+            raise
 
     def _close_dock_directory(self):
         directory, self._dock_directory = self._dock_directory, None
