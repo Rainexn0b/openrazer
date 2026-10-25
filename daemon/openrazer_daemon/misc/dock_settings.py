@@ -145,8 +145,7 @@ class DockSettingsStore:
         if self.path is None:
             return
         with self._file_lock:
-            with self.path.open('rb') as stream:
-                payload = stream.read(_MAX_BYTES + 1)
+            payload = self._read_payload()
             if len(payload) > _MAX_BYTES:
                 raise ValueError('Intent file is too large')
             document = json.loads(payload, object_pairs_hook=_object)
@@ -185,25 +184,32 @@ class DockSettingsStore:
             payload = (json.dumps(document, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
             if len(payload) > _MAX_BYTES:
                 raise ValueError('Requested intent cannot fit the bounded file schema')
-            descriptor, name = tempfile.mkstemp(prefix='.' + self.path.name + '.', dir=self.path.parent)
-            try:
-                try:
-                    stream = os.fdopen(descriptor, 'wb')
-                except BaseException:
-                    os.close(descriptor)
-                    raise
-                with stream:
-                    if stream.write(payload) != len(payload):
-                        raise OSError(errno.EIO, 'Short requested-intent file write')
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(name, self.path)
-                directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
-            finally:
-                Path(name).unlink(missing_ok=True)
+            self._write_payload(payload)
             with self._lock:
                 self._persisted = revision
+
+    def _read_payload(self):
+        with self.path.open('rb') as stream:
+            return stream.read(_MAX_BYTES + 1)
+
+    def _write_payload(self, payload):
+        descriptor, name = tempfile.mkstemp(prefix='.' + self.path.name + '.', dir=self.path.parent)
+        try:
+            try:
+                stream = os.fdopen(descriptor, 'wb')
+            except BaseException:
+                os.close(descriptor)
+                raise
+            with stream:
+                if stream.write(payload) != len(payload):
+                    raise OSError(errno.EIO, 'Short requested-intent file write')
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, self.path)
+            directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            Path(name).unlink(missing_ok=True)
