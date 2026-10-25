@@ -420,12 +420,27 @@ class CandidateReceiverRegistration:
 
     def __init__(self, state, collection, epoch, **kwargs):
         self._initialize(state, collection, epoch)
-        self._register(**kwargs)
+        self.execute(**kwargs)
 
     def _initialize(self, state, collection, epoch):
         self.state, self.collection, self.epoch = state, collection, epoch
         self.service = self.owner = None
         self._resources = ConstructionResources()
+        self._started = False
+
+    @classmethod
+    def deferred(cls, state, collection, epoch):
+        """Allocate an I/O-free owner before an asynchronous worker can start."""
+        registration = cls.__new__(cls)
+        registration._initialize(state, collection, epoch)
+        return registration
+
+    def execute(self, **kwargs):
+        with self.state.lock:
+            if self._started or not self.state.current(self.epoch):
+                raise DiscoveryCancelled()
+            self._started = True
+        self._register(**kwargs)
 
     def _register(self, **kwargs):
         state, collection, epoch = self.state, self.collection, self.epoch

@@ -11,6 +11,7 @@ import configparser
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import signal
 import time
@@ -55,7 +56,12 @@ class RazerDaemon(DBusService):
     * disableTurnOffOnScreensaver - Pauses the run loop on the screensaver thread
     """
 
-    def __init__(self, verbose=False, log_dir=None, console_log=False, run_dir=None, config_file=None, persistence_file=None, test_dir=None):
+    def __init__(self, verbose=False, log_dir=None, console_log=False, run_dir=None, config_file=None, persistence_file=None, test_dir=None, *, _candidate_receivers=False):
+
+        # Private embedding/test opt-in only. No CLI/config/default activation.
+        if type(_candidate_receivers) is not bool:
+            raise ValueError('Candidate receiver opt-in must be a boolean')
+        self._candidate_receivers_requested = _candidate_receivers
 
         setproctitle.setproctitle('openrazer-daemon')  # pylint: disable=no-member
 
@@ -520,6 +526,61 @@ class RazerDaemon(DBusService):
         self._pending_device_retries = self._lifecycle.pending_retries
         self._persistence_lock = threading.RLock()
         self._stopping = False
+        self._candidate_receiver_lifecycle = None
+        self._candidate_receiver_announced = {}
+        if getattr(self, '_candidate_receivers_requested', False):
+            from openrazer_daemon.misc.receiver_lifecycle import ReceiverLifecycle
+            self._candidate_receiver_lifecycle = ReceiverLifecycle(self._lifecycle, self._razer_devices, logger=self.logger)
+
+    def _uses_candidate_receiver(self, device, device_class=None):
+        if getattr(self, '_candidate_receiver_lifecycle', None) is None:
+            return False
+        from openrazer_daemon.hardware.mouse import RazerNagaV3ProWireless
+        return ((device_class is RazerNagaV3ProWireless or (device_class is None and RazerNagaV3ProWireless in self._device_classes))
+                and re.fullmatch(r'0003:1532:00E8\.[0-9A-F]{4}', device.sys_name, re.ASCII) is not None)
+
+    def _candidate_receiver_done(self, future, *, added, startup=False, removed_identity=None):
+        try:
+            identity = future.result()
+        except DiscoveryCancelled:
+            return
+        except Exception as error:
+            self.logger.warning('Could not %s candidate receiver: %s', 'register' if added else 'remove', error)
+            return
+        if startup:
+            with self._device_lock:
+                if self._razer_devices.is_current(identity):
+                    self._candidate_receiver_announced[identity.route.device_id] = identity
+            return
+
+        def notify():
+            with self._device_lock:
+                if self._stopping or (added and not self._razer_devices.is_current(identity)):
+                    return False
+                if added:
+                    key = identity.route.device_id
+                    if self._candidate_receiver_announced.get(key) is identity:
+                        return False
+                    self._candidate_receiver_announced[key] = identity
+                elif self._candidate_receiver_announced.get(removed_identity.route.device_id) is removed_identity:
+                    del self._candidate_receiver_announced[removed_identity.route.device_id]
+            if added:
+                self.device_added()
+            else:
+                self.device_removed()
+            return False
+        GLib.idle_add(notify)
+
+    def _queue_candidate_receiver(self, device, epoch, additional_interfaces, startup, device_number):
+        with self._device_lock:
+            number = len(self._razer_devices) if device_number is None else device_number
+            future = self._candidate_receiver_lifecycle.register(
+                epoch, device_path=device.sys_path, device_number=number, config=self._config,
+                persistence=self._persistence, testing=self._test_dir is not None,
+                additional_interfaces=additional_interfaces, additional_methods=[],
+                unknown_serial_counter=self._unknown_serial_counter)
+        future.add_done_callback(lambda completed: self._candidate_receiver_done(completed, added=True, startup=startup))
+        return future
 
     def _construct_device(self, device_class, sys_path, device_number, additional_interfaces, epoch=None):
         reserve = None if epoch is None else lambda serial: self._lifecycle.reserve_serial(epoch, serial, self._razer_devices)
@@ -629,6 +690,8 @@ class RazerDaemon(DBusService):
         epoch = _epoch if _epoch is not None else self._lifecycle.observe(device)
         if epoch is None:
             return False
+        if self._uses_candidate_receiver(device, _device_class):
+            return self._queue_candidate_receiver(device, epoch, additional_interfaces, _startup, _device_number)
         with self._lifecycle.gate(device.sys_name):
             with self._device_lock:
                 if (not self._lifecycle.current(epoch) or epoch.sys_path != device.sys_path
@@ -682,6 +745,15 @@ class RazerDaemon(DBusService):
         with self._device_lock:
             if self._stopping:
                 return
+            candidates = getattr(self, '_candidate_receiver_lifecycle', None)
+            candidate_epoch = None if candidates is None else candidates.epoch_for_route(device.sys_name)
+            if candidate_epoch is not None:
+                identity = candidates.identity(candidate_epoch)
+                notify = identity is not None and self._razer_devices.is_current(identity)
+                future = candidates.detach(candidate_epoch)
+                if notify:
+                    future.add_done_callback(lambda completed: self._candidate_receiver_done(completed, added=False, removed_identity=identity))
+                return future
             epoch = self._lifecycle.retire(device.sys_name)
             pending_retry = self._pending_device_retries.pop(device.sys_name, None)
             try:
@@ -780,6 +852,8 @@ class RazerDaemon(DBusService):
             if epoch is None:
                 return
             device = DiscoveryEvent(device, epoch)
+        if self._uses_candidate_receiver(device):
+            return self._add_device(device, additional_interfaces=additional_interfaces)
         with self._device_lock:
             epoch = device.epoch
             if (not self._lifecycle.current(epoch) or epoch in self._lifecycle.discovery_workers
@@ -844,6 +918,9 @@ class RazerDaemon(DBusService):
             self._lifecycle.stop_event.set()
             for epoch in self._lifecycle.epochs.values():
                 epoch.cancelled.set()
+            candidates = getattr(self, '_candidate_receiver_lifecycle', None)
+            if candidates is not None:
+                candidates.begin_close()
             retries = [pending_retry[1] for pending_retry in self._pending_device_retries.values()]
             self._pending_device_retries.clear()
             workers = set(self._lifecycle.workers) | set(retries)
@@ -855,6 +932,9 @@ class RazerDaemon(DBusService):
         autosave = getattr(self, '_autosave_persistence', None)
         if autosave is not None:
             autosave.close()
+
+        if candidates is not None and not candidates.close():
+            self.logger.warning('Candidate receiver resources remain quarantined at shutdown')
 
         # Never hold a collection lock across a worker join or in-flight I/O.
         for worker in workers:
@@ -881,6 +961,8 @@ class RazerDaemon(DBusService):
         for device in self._razer_devices:
             release_device(device.dbus, logger=self.logger)
         for epoch, device in list(self._lifecycle.quarantined.items()):
+            if candidates is not None and candidates.owns(epoch):
+                continue  # Its exact owner retains failed callbacks/claims.
             if release_device(device, rollback=True, logger=self.logger):
                 with self._device_lock:
                     self._lifecycle.quarantined.pop(epoch, None)
