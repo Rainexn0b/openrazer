@@ -7,7 +7,7 @@ operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 431 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 467 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
 passes 1,867 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
@@ -37,12 +37,14 @@ remain unenrolled; explicit held-claim reverse handover is now implemented with
 joint worker ownership and gate-free admitted-settings drain. An explicit guarded
 physical dock parent now reuses the separately extracted bounded RPC dispatcher;
 its pinned resource/claim lifetime and query-free rollback are software-tested.
-It has no daemon caller or watcher. Default activation and dock event/RPC
-integration remain pending. All 243
-Phase 4 tests pass 25 repeated runs. These are source/software
-results only: dock daemon/client integration, candidate packages, and physical acceptance are still
-pending. Detailed results and the
-compiler-version notice are retained in the validation record.
+A private false-by-default dock opt-in now owns asynchronous discovery/removal,
+passive notifications, bounded/coalesced verification and exact-identity transport
+signals. Logical children are excluded from legacy physical loops. Default
+activation, settings RPC/cohort persistence and announced-DPI integration remain
+pending. All 279 Phase 4 tests pass 25 repeated runs. These are source/software
+results only: remaining dock settings integration, candidate packages and physical
+acceptance are still pending. Detailed results and the compiler-version notice
+are retained in the validation record.
 
 ## 1. Authority, Scope, And Promotion Policy
 
@@ -266,11 +268,11 @@ not a visual or effective-frequency measurement.
 
 ### Phase 4: Dock Daemon And Python Client
 
-- [ ] Register a docked Naga only after stable, recognized slot-1 PID `00E8`
+- [x] Register a docked Naga only after stable, recognized slot-1 PID `00E8`
   and a valid mouse serial; unknown/offline/empty slots must not become children.
   Other slots remain inventory-only until their routing is characterized.
   - [x] Explicit canonical kernel-session adapter with exact registered-parent
-    guards and kernel serial/token binding (`21dc9b54`); no automatic caller yet.
+    guards and kernel serial/token binding (`21dc9b54`), now used by guarded events.
     Physical directory pinning/initial dock-serial verification is a separate
     failure-path fix at `c69993bb`, including pathname-reuse regressions.
   - [x] Worker-owned explicit discovery/publication and parent/child teardown at
@@ -279,19 +281,23 @@ not a visual or effective-frequency measurement.
     exact epoch/claim ownership, bounded async inherited dock APIs, deferred
     startup writes and query-free cleanup/quarantine. No child/watcher starts.
     The receiver dispatcher extraction is separate at `354fc31a`; its 208
-    pre-existing Phase 4 tests pass unchanged. Parent registration still requires
-    an external worker/physical route-gate owner, not a new daemon selector.
-  - [ ] Wire production parent/notification events and added/removed signals;
-    no default discovery/activation path instantiates the coordinator yet.
-- [ ] Export explicit dock/child identity metadata and transport capabilities,
+    pre-existing Phase 4 tests pass unchanged. Its worker/physical route-gate
+    ownership is now supplied by the guarded async dock manager.
+  - [x] Guarded daemon parent startup/discovery/removal/shutdown at `44c216bc`, passive
+    `mouse_connected` watcher and route-coalesced added/removed signals. The private
+    strict-boolean `_candidate_docks=False` opt-in has no CLI/config activation.
+    Verification admission includes Future callbacks and one dirty follow-up;
+    no passive timeout queries, automatic handovers or restores are introduced.
+- [x] Export explicit dock/child identity metadata and transport capabilities,
   preserving existing `getVidPid` semantics rather than disguising the dock as USB `00E8`.
   - [x] Selected metadata encoder, strict native client parser/property and
-    private-bus owner-change tests (`eb09580d`). Production advertisement remains
-    deferred; this does not enable any dock capability or change direct polling.
+    private-bus owner-change tests (`eb09580d`). Guarded discovery now publishes
+    the metadata-only child; default advertisement remains disabled. Direct
+    polling and physical profile endpoint inventories are unchanged.
   - [x] Metadata-only logical child service at `ab9016bf`, published only through
     the explicit coordinator; no settings, polling-choice, power or lighting
     endpoint is advertised. Existing physical profiles remain unchanged.
-- [ ] Fence identity changes and serialize exact-serial receiver handover. Do not
+- [x] Fence identity changes and serialize exact-serial receiver handover. Do not
   remove another mouse, create duplicate D-Bus objects, or register stale children.
   Exact-record parent/child fencing, replacement, serial collision rejection and
   quarantine are tested. Normal refresh collisions never remove/close a receiver
@@ -315,13 +321,15 @@ not a visual or effective-frequency measurement.
     through Future callbacks. Separate construction/enrollment refactor: `7f93a97a`.
     Matching PID/serial never permits eviction of a legacy receiver; ordinary
     detach/register is not used as a transfer.
-  - [ ] Wire coordinated production dock discovery/transport-change signals and
-    explicit handover request selection; neither direction is automatic.
-- [ ] Treat temporary I/O failures as unknown, not confirmed disconnection;
+  - [x] Wire guarded dock discovery/transport-change signals, including both
+    explicit handover directions. Private-bus actual-daemon round trips preserve
+    exact claims/identities and emit removal/addition pairs. Neither direction
+    is automatic; public request selection remains deferred to consumer policy.
+- [x] Treat temporary I/O failures as unknown, not confirmed disconnection;
   propagate that distinction through kernel and daemon rather than masking errors as zero.
   The explicit adapter/coordinator preserve raw errors, keep unknown children
-  registered but unavailable, and retire confirmed down/replacement. Production
-  event/signal propagation remains to be wired.
+  registered but unavailable, and retire confirmed down/replacement. Guarded
+  daemon events now propagate this distinction without false removal signals.
 - [ ] Preserve requested settings through unavailable restores; update observed
   polling from hardware and confirm writes before saving success. Handle DPI reports
   without unnecessary RF traffic or overwriting explicitly pending application intent.
@@ -346,18 +354,17 @@ not a visual or effective-frequency measurement.
 **Exit:** isolated fake D-Bus/client tests prove discovery, replacement,
 handover, mode semantics, failed writes, persistence, and clean shutdown.
 
-Current Phase 4 checkpoint includes the explicit worker-owned lifecycle and
-metadata-only child, not that exit. No existing production discovery path invokes
-them. Futures carry results; guarded receiver added/removed signals now exist,
-but dock lifecycle signals and notification scheduling remain unwired. Async settings/requested-only persistence are now
-implemented as explicit backend operations, not advertised RPCs or automatic
-restores. Cooperative handover is opt-in only. The actual candidate receiver now
-participates through a worker-owned coordinator and guarded daemon startup/event/
-removal/shutdown path, not a default event selector. Both explicit handover
-directions and the explicit guarded physical dock parent are implemented. The
-parent transaction is not yet under an async daemon discovery/removal owner.
-Default activation, dock event/signals, RPC/cohort
-persistence activation and announced-DPI policy remain pending.
+Current Phase 4 checkpoint includes guarded asynchronous dock and receiver
+discovery/removal/shutdown, passive notifications, exact-identity transport signals
+and a metadata-only logical child, not that exit. Both private opt-ins default to
+false, with no CLI/config/default activation. Child controls duplicate verified
+parent pins rather than reopen reusable paths. Watchers and managed work are
+fenced before shared worker joins; logical children never enter legacy physical
+effect, persistence or suspend/resume loops. Both explicit handover directions
+are integrated with signals but are never requested by notification events.
+Async settings/requested-only persistence remain explicit backend operations,
+not advertised RPCs or automatic restores. Default activation, settings RPC/cohort
+persistence activation and identity-bound announced-DPI policy remain pending.
 The logical dock child inherits no receiver monitor, pairing/scan or remapping;
 ordinary physical profiles retain their exact APIs and startup behavior.
 

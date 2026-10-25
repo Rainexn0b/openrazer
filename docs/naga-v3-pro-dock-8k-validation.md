@@ -2201,9 +2201,164 @@ unchanged gates. No installation, module load, daemon restart, hardware operatio
 pairing/scan, implementation push or baseline promotion is performed here. Announce
 a controlled hardware checkpoint before requesting any connected-device action.
 
+## Phase 4 Guarded Dock Discovery, Passive Events And Transport Signals
+
+Date: 2026-10-25. Status: **guarded candidate discovery/events implemented and
+software-validated**, not default activation, settings RPC activation or the
+Phase 4 exit. Entry: `e3947063`, following the separately tested physical parent
+and shared RPC foundations. No behavior-preserving receiver-manager refactor is
+bundled into this functionality checkpoint; receiver transactions/fences remain
+unchanged. Existing tests are retained byte-for-byte.
+Tested implementation: `44c216bcf3e6ce41bce8d07cc729ff0110900f25`.
+
+### Owned Parent And Child Integration
+
+`RazerDaemon(..., _candidate_docks=False)` is a private, strict-boolean Python
+opt-in. Both dock and receiver opt-ins default to false; no CLI/config/package
+activation is added. Opted-in original Dock Pro routes use `DockDiscovery` and
+the existing `CandidateDockRegistration`, rather than legacy construction or
+automatic retries. Parent owners, construction, matching, publication, rollback,
+watchers and removal workers share the daemon's exact epochs, gates, claims,
+collection and quarantine. Concurrent exact-epoch registration coalesces, with
+at most 16 managed parent owners. Startup returns without waiting for device I/O
+and later announces the committed parent/child through GLib.
+
+Child controls duplicate the verified physical parent's pinned directory inside
+its admitted operation, after another strict parent serial check. They own that
+independent FD rather than reopening a reusable physical pathname. The passive
+watcher owns a separate attribute FD. Removal fences immediately and waits for
+the setup worker/callbacks before draining resources or releasing the physical
+claim, covering an FD acquired just before retirement but not yet enrolled in
+the watcher ledger. All setup/device I/O and blocking cleanup run outside
+collection locks; parent/child route gates are not held across each other's waits.
+
+`DockLifecycle.begin_close` fences child sessions and pending reverse work without
+I/O. Daemon shutdown stops watchers and managed work before shared worker joins.
+Child cleanup failures keep parent ownership/claims for explicit query-free retry;
+generic daemon quarantine cleanup skips managed parent/child owners. Constructor
+quarantine is not automatically retried in the failed registration request.
+Physical RPC cleanup still drains admitted opens/writes before closing its pin.
+The established dock-slot-before-receiver order and held-claim handovers remain
+unchanged apart from lifecycle notification hooks.
+
+### Passive Readiness And Bounded Verification
+
+`DockNotifications` acknowledges sysfs readiness using only passive
+`mouse_connected`, never the RF-verifying `mouse_identity` file. It makes an
+initial verification request and acknowledges subsequent `POLLPRI`/`POLLERR`
+events. A repeated `1\n` is not discarded: it can represent a new kernel
+identity/generation. The bounded poll wait permits query-free stop signalling;
+timeouts do not read files, query RF, retry writes or restore settings. Unknown
+acknowledgement or a lost watcher does not itself confirm mouse disconnection.
+
+Workers use the existing strict kernel-session adapter for identity verification.
+There are at most 16 verification admissions, with one per parent and one
+coalesced dirty bit. Admission lasts through result delivery and **all Future
+callbacks**, not merely the endpoint or Future result. Notifications during a
+blocked verification/callback produce one follow-up after drain. The harness
+includes an identity-confirmation self-notification and 1,000-event bursts,
+without a timer-driven RF loop or an unbounded stream of callback-held workers.
+
+Unknown verification retains the exact child and serial claim but marks it
+unavailable and invalidates observations. Recovering the same kernel tuple
+preserves its daemon identity without signals. Confirmed down retires only that
+child. A changed verified tuple drains/unpublishes the old child before publishing
+a new exact identity. A receiver serial collision remains busy and never triggers
+automatic surrender, enrollment, pairing, input grabbing or settings restore.
+
+### Exact Transport Notifications And Physical-Loop Separation
+
+Bookkeeping-only lifecycle hooks queue route-coalesced changes onto one pending
+GLib callback. Announcements compare exact collection identities across both
+receiver and dock maps. Existing no-argument `device_removed`/`device_added`
+signals represent a transport replacement as a removal/addition pair. Copied,
+stale or unannounced identities cannot remove a newer announcement; unknown state
+produces no false removal. Hooks cover registration/replacement and both explicit
+handover directions, including source surrender before a destination failure.
+There is no new public handover selector or automatic event-to-handover mapping.
+
+The logical service gains only an internal `DEVICE_ROLE='logical'` marker; all
+its methods/decorators remain unchanged, verified by AST comparison. Legacy
+effect-sync, suspend/resume, persistence, sibling-interface aggregation and
+collection effect broadcasts exclude logical children. No fake physical fields,
+effect state, battery worker or persistence schema are added to the child.
+Physical dock APIs still report physical `00A4`; the logical child separately
+identifies validated mouse `00E8` through metadata. Direct receiver/wired APIs
+still advertise neither transport metadata nor supported-poll-rate endpoints.
+
+### Acceptance And Sensitivity
+
+The **36 new tests** comprise 32 unit/barrier tests and 4 actual-daemon private-bus
+tests. They cover exact/coalesced registration, finite parent/verification
+admission, independent pins, pathname reuse, blocked setup/removal, raw constructor
+quarantine, watcher/thread failures, query-free retirement/retry, callback-held
+admission, stale identities, unknown/recovery/down/replacement, signal coalescing,
+logical-loop filtering and shutdown fencing before joins.
+
+The actual daemon uses temporary dock/receiver files, an activation-free bus and
+a test-owned pipe to drive the real passive watcher/acknowledgement logic. Tests
+exercise distinct physical parent and metadata-only child objects, unknown state,
+same-up generation replacement and a responsive GLib loop while live verification
+blocks. Explicit receiver/dock/receiver round trips emit transport pairs; a
+passive notification while the receiver owns the serial does not evict it. Fresh
+clients observe the replacement APIs, and removal of the former parent after
+return leaves the independent receiver alive. These are not connected-device
+sysfs-notification, firmware-routing or input-delivery acceptance results.
+
+Two retained validation-only in-memory mutations test harness sensitivity:
+releasing verification admission before callbacks, and suppressing subsequent
+passive up notifications. The callback/burst and duplicate-up tests reject them
+with intentional failures. Their scripts, logs and source hashes are retained;
+working source files are not mutated and no accepted-source failure is waived.
+
+| Check | Result |
+| --- | --- |
+| Complete isolated suite | **467 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original focused compat suite | **55 passed** independently |
+| Combined Phase 4 repeats | **25 runs of all 279 tests**, 6,975 passing unittest invocations |
+| Quality | Full Python formatting, strict typing over 14 existing client/create-fake-device files, whole-project errors-only Pylint, bytecode and whitespace pass |
+| API preservation | All **276 physical profile endpoint/settings inventories unchanged**; logical child method/decorator ASTs unchanged |
+| Source preservation | Physical profiles/base, receiver transactions/lifecycle/fences, direct monitor/battery implementations, requested-intent store, client library, prior tests, generated fixtures/metadata, driver and packaging unchanged |
+| Kernel builds | Retain strict Phase 3 builds for identical driver tree `026ff958541880a26ca9a118c0147faa8d7d2cf2`; no fresh module build claimed |
+
+Final lint uses isolated Pylint 4.0.7/Astroid 4.0.4 and temporary caches; no system
+package is changed. The source-bound checkpoint verifies the accepted test,
+repeat, quality and sensitivity log hashes and binds the full tested manifest to
+the implementation revision. Its **475-file** source/script/fixture manifest
+matches that tested implementation commit byte-for-byte.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-25/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-dock-events-final-tests.json` | `5388140c70892a5282e5837c55bda79a14bbb1babcae54d5df774e743d9de872` |
+| `phase4-dock-events-final-stress.json` | `f6766f04181b1781dc699ddaf8af8eec5f597344a6207e6cedd1ec46a8cc9ddc` |
+| `phase4-dock-events-final-quality.json` | `4e22b9a9dbb1c835d7bda52b7e96866694e214f0ad1dd930cde073199a577cdf` |
+| `phase4-dock-events-preservation.json` | `02e63eee241135d65d6643fbdf61de70b9615fb50a3b70a617325184ef0d995e` |
+| `phase4-dock-events-profile-api.log` | `6ec576974c6ab0d27370480af70407b8f072c624f0a03e09c8b42b263be5ab17` |
+| `phase4-dock-events-sensitivity.json` | `2cc7676a99241c0cad945ff05b37336b9ae24180e5d99b7bc09c63d7baf46248` |
+| `phase4-dock-events-mutation-admission.py` | `609c020f6d8b329975c433385385233e842dbb5af77910e59bd074c2cab4b84a` |
+| `phase4-dock-events-mutation-duplicate-up.py` | `dae825ca7c3a00faf29f153687fb3994e7033783fb5beeded073649adcdb6497` |
+| `phase4-dock-events-sensitivity-admission.log` | `9cfbdfc840c0b307da70e216f9492e9d0d76ef30edc3c71830e44e2588a8d59a` |
+| `phase4-dock-events-sensitivity-duplicate-up.log` | `91747af4fca0e2ff46ac410217a66c43aec164e6164cfa48b891ec0f1ddb9e29` |
+| `phase4-dock-events-checkpoint.json` | `1521a146e64d646a0b2a99e72a5f7f34e79112af63d6ee9aa6f4ef4771390b53` |
+
+### Limits And Next Gates
+
+Default activation remains closed. Settings RPC advertisement, cohort intent
+persistence/restore policy and identity-bound announced DPI are still pending,
+as are Naga Control, coordinated candidate packaging and all hardware acceptance.
+The child remains metadata-only and the default candidate store is memory-only,
+with no durability claim or automatic restore. No candidate installation, module
+load, production daemon restart, connected-hardware operation, pairing/scan,
+implementation push or baseline promotion occurred. Compat/v1 remain `26b0eeb5`;
+unrelated checkout work and package pins/manifests are untouched. Announce a
+controlled hardware checkpoint before requesting any connected-device action.
+
 ## Outstanding Gates
 
-Default candidate activation, dock event/signal wiring and activation,
+Default candidate activation,
 production settings RPC/cohort persistence activation, announced-DPI policy,
 control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers

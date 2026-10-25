@@ -319,7 +319,8 @@ monitor, restore, effect sync, power polling, input ownership or cleanup query.
 Driver version is supplied from trusted parent registration, not read on the
 D-Bus thread. Settings, lighting, polling-choice and power methods remain absent.
 Neither normal daemon startup nor any existing physical profile instantiates this
-coordinator/service; event/signal wiring and production activation remain gated.
+coordinator/service. Guarded event/signal wiring is described below; default
+production activation remains gated.
 
 ## Async Settings And Requested-Only Persistence
 
@@ -404,8 +405,8 @@ background startup must opt in before their first published operation, and must
 coordinate normal removal/shutdown with this owner rather than invoking legacy
 close concurrently. The explicit candidate implementation below provides that
 cooperation; guarded receiver event/removal integration is described below.
-Explicit reverse handover is described below; dock event activation remains
-unimplemented.
+Explicit reverse handover and guarded dock events are described below; default
+production activation remains disabled.
 
 `ReceiverOperations` is bound once to the exact published source owner. Every
 source RPC and background operation must use its operation context throughout
@@ -463,8 +464,8 @@ generation is not permission to follow another transport blindly.
 Source-side tests use both a dedicated cooperative service and the actual
 candidate below, with temporary fake driver files only. No source receiver is
 automatically scanned, paired, queried, mode-switched or removed by adding these
-primitives. Default production activation and dock event/signal wiring are still
-gates; no event automatically requests either handover direction.
+primitives. Default production activation remains a gate; no event automatically
+requests either handover direction.
 
 ## Explicit Candidate Receiver Ownership
 
@@ -642,7 +643,8 @@ migration, restore or default activation added by this API.
 `misc/dock_candidate.py` provides `CandidateMouseDockPro` and an I/O-free
 `CandidateDockRegistration` owner. Neither is a physical registry entry or a
 daemon selector; the legacy `RazerMouseDockPro` profile remains unchanged.
-This checkpoint is the parent foundation, **not dock event integration**.
+The original parent checkpoint is a foundation; guarded event integration is
+described in the following section.
 
 The embedding caller must own a registration worker and the physical route gate
 through `execute` and cleanup, outside collection locks. The transaction strictly
@@ -691,21 +693,87 @@ The receiver's `_receiver_jobs`, `_receiver_replies`, `_receiver_idle_add` and
 shapes, cancellation and admission/drain behavior. The shared helper performs no
 enrollment, route selection or physical-profile mutation.
 
-Next integration must provide owned async parent registration/removal, a private
-false-by-default dock opt-in, stoppable passive `mouse_connected` notification
-handling and bounded/coalesced child verification. It must preserve pinned-parent
-ownership while giving child sessions their own safe lifetime, fence watchers
-and managed work before daemon joins, and keep logical children out of legacy
-physical-device loops. Exact-identity transport-change notifications remain a
-separate gate; unknown state must not produce false removal. Settings RPC/cohort
-persistence and announced-DPI policy remain deferred.
+## Guarded Dock Discovery, Notifications And Transport Signals
 
-Notification implementation must acknowledge readiness by reading the passive
-`mouse_connected` file, not the RF-verifying `mouse_identity` file. A repeated
-`1\n` notification can represent a changed kernel identity/generation, so equal
-passive values alone cannot justify dropping verification. Conversely, identity
-confirmation can itself notify `mouse_connected`; coalescing needs explicit
-self-notification/race tests rather than an unbounded verification retry loop.
+`RazerDaemon(..., _candidate_docks=False)` adds a private, strict-boolean opt-in.
+Its default is false; no CLI/config/package activation is added. Only an opted-in
+original `RazerMouseDockPro` route uses `misc/dock_discovery.py:DockDiscovery`.
+The ordinary physical registry/profile and all default discovery behavior remain
+unchanged. Candidate receiver selection remains a separate false-by-default flag;
+enabling docks does not cooperatively enroll or evict any legacy receiver.
+
+The manager shares the daemon's collection, epochs, route gates, claims and
+quarantine. Registration allocates an I/O-free owner before starting a tracked
+worker. Exact-epoch concurrent requests coalesce; admission permits at most 16
+parent owners. Startup is deferred and emits an added notification only once the
+parent is committed, not a premature synchronous startup success. Matching,
+construction, strict serial checks, version caching and watcher setup run outside
+collection locks and GLib dispatch. Failures do not fall back to a legacy profile
+or create a retry timer. Thread construction/start failures balance ownership.
+
+Child controls obtain an independently owned directory FD by duplicating the
+verified parent's pin inside its admitted operation, after another strict parent
+serial check. They never reopen the original physical pathname. A separately
+owned passive attribute FD belongs to the watcher. Retirement cannot close or
+reuse the parent FD during either acquisition; subsequent parent/child cleanup
+drains each independent resource. Removal waits for the parent setup worker and
+its callbacks outside route gates, including a descriptor acquired just before
+retirement but not yet installed in a watcher ledger.
+
+`misc/dock_notifications.py` acknowledges `POLLPRI`/`POLLERR` readiness by seeking
+and reading **only passive `mouse_connected`**. It does not open/read live
+`mouse_identity` or other RF getters. Initial readiness and notifications request
+verification; a repeated `1\n` is not suppressed, since it can represent a new
+kernel identity/generation. Poll waits are bounded to permit query-free stop
+signals. Timeouts perform no file reads, RF queries, retries or restores. Lost
+watchers/HUP/unknown acknowledgement never manufacture confirmed mouse-down.
+There is no automatic watcher reopen or pairing/scan.
+
+Verification uses the existing full kernel-session adapter on workers. At most
+16 verification admissions exist, with one per parent plus a coalesced dirty bit.
+An admission survives result delivery and **all Future callbacks**, preventing a
+blocked callback from admitting an unbounded stream of replacement jobs. Events
+during verification/callback drain produce one follow-up after that drain, not
+one job per notification. Identity confirmation can itself notify the passive
+file; tests cover this without a blind RF polling loop. Manager shutdown is
+rejected from its own registration/verification/watch workers or callbacks.
+
+Unknown verification retains the exact registered child and serial claim, marks
+it unavailable and invalidates observations. Recovery of the same kernel tuple
+restores readiness without replacement/signals. Confirmed down removes only its
+child; changed verified tuples retire/drain the old child before publishing a
+new exact identity. A serial collision remains busy: passive notifications never
+surrender a legacy or cooperative receiver, switch RF routes or restore settings.
+
+Lifecycle hooks queue bookkeeping-only exact-identity changes. A route-coalesced
+map and one pending GLib callback reconcile announcements using the actual
+collection identity, not serial equality. Stale/unannounced adds/removals and
+equal-looking copied identities cannot delete a newer announcement. The existing
+no-argument `device_removed`/`device_added` signals represent transport replacement
+as a removal/addition pair; no premature new public signal is introduced. Hooks
+cover child registration/replacement and explicit forward/reverse handovers,
+including failure after source surrender. Unknown state produces no removal.
+Recreate clients after the pair: same-owner object-path reuse does not migrate
+their cached transport/capabilities.
+
+The logical service gains only an internal `DEVICE_ROLE='logical'` marker, not a
+new endpoint. Generic persistence, suspend/resume, effect-sync, physical-interface
+aggregation and effect-broadcast loops exclude logical children. Physical dock
+and direct-device loops keep their existing behavior; no fake mouse persistence
+fields, effect state or workers are added to the child to satisfy those loops.
+
+`begin_close` fences watchers, parent RPCs, child sessions and pending reverse work
+before shared worker snapshots/joins. Parent removal waits for child cleanup
+without holding either route gate; the established dock-slot-before-receiver
+order is unchanged. Child cleanup failures keep the parent ownership/claim until
+explicit retry, and generic daemon quarantine cleanup never borrows managed
+owners' ledgers. Raw constructor failures are retained without an automatic
+same-request release retry. Watcher stop, teardown and retries are query-free.
+
+This is software-validated guarded discovery, not default activation or firmware/
+hardware acceptance. Settings RPC advertisement, cohort persistence/restore policy
+and identity-bound announced DPI remain pending. There is no automatic handover,
+mouse settings restore, input grab, remapping, pairing, scan or package promotion.
 
 ## Adoption And Scope Boundaries
 
@@ -716,10 +784,10 @@ worker-owned lifecycle, metadata-only logical service and explicit async setting
 with requested-only persistence and explicit cooperative receiver-to-dock transfer
 are implemented, as are the actual candidate receiver and guarded asynchronous
 daemon receiver registration/removal/shutdown integration and explicit held-claim
-reverse handover. The explicit guarded physical dock parent and shared bounded
-dispatcher are implemented but not selected by the daemon. Default activation,
-dock event/signal/settings RPC wiring, cohort persistence activation and
-Phase 5 consumers remain unimplemented.
+reverse handover. The guarded physical dock parent, shared bounded dispatcher,
+private asynchronous daemon dock discovery/notifications and transport signals
+are implemented. Default activation, settings RPC wiring, cohort persistence
+activation, announced-DPI integration and Phase 5 consumers remain unimplemented.
 Type and lifecycle tests must accompany those integrations.
 No additional physical registry profiles, pairing GUI, automatic scans, remote pins, package
 versions, or existing tags are changed by this decision.
