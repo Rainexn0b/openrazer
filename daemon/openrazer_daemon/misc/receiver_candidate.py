@@ -8,32 +8,21 @@ Registration/removal are worker-only APIs below; event/CLI activation is unwired
 """
 
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 import errno
 from functools import wraps
-import inspect
 import logging
 import os
 from pathlib import Path
 import re
 import threading
 
-import dbus
-import dbus.service
-
 from openrazer_daemon.hardware.device_base import DeviceNotReadyError
 from openrazer_daemon.hardware.mouse import RazerNagaV3ProWireless, _NagaV3ProProfile
 from openrazer_daemon.misc.battery_notifier import BatteryManager, BatteryNotifier
+from openrazer_daemon.misc.candidate_rpc import CandidateRPC, add_async_method
 from openrazer_daemon.misc.device_lifecycle import ConstructionResources, DiscoveryCancelled, construct_device, own_cleanup, release_device
 from openrazer_daemon.misc.mouse_monitor import MouseMonitor
 from openrazer_daemon.misc.receiver_handover import CooperativeReceiver, ReceiverOperations
-
-
-@dataclass(eq=False)
-class _Reply:
-    delivered: threading.Event = field(default_factory=threading.Event)
-    dispatching: bool = False
-    cancelled: bool = False
 
 
 def _fenced(function):
@@ -117,12 +106,11 @@ class CandidateNagaReceiver(RazerNagaV3ProWireless):
         self._receiver_stage = 'constructing'
         self._receiver_thread = threading.current_thread()
         self._receiver_stopped = threading.Event()
-        self._receiver_replies = {}
-        self._receiver_jobs = 0
-        self._receiver_jobs_drained = threading.Event()
-        self._receiver_jobs_drained.set()
-        from gi.repository import GLib
-        self._receiver_idle_add = GLib.idle_add
+        self._receiver_rpc = CandidateRPC(self, receiver_state, lambda: self._receiver_call(),
+                                          lambda: self._receiver_stage == 'active' and not self._receiver_stopped.is_set(),
+                                          lambda: self._receiver_operations._current is not None and self._receiver_operations._current(),
+                                          label='Receiver', worker_name='razer-receiver-rpc')
+        self._receiver_jobs_drained = self._receiver_rpc.drained
         self._receiver_operations = _ReceiverOperations(receiver_state, self._request_receiver_stop, self._receiver_jobs_drained)
         self._device_mode_lock = threading.RLock()
         self._mouse_monitor = self._battery_manager = None
@@ -146,6 +134,22 @@ class CandidateNagaReceiver(RazerNagaV3ProWireless):
     @property
     def receiver_operations(self):
         return self._receiver_operations
+
+    @property
+    def _receiver_jobs(self):
+        return self._receiver_rpc.jobs
+
+    @property
+    def _receiver_replies(self):
+        return self._receiver_rpc.replies
+
+    @property
+    def _receiver_idle_add(self):
+        return self._receiver_rpc.idle_add
+
+    @_receiver_idle_add.setter
+    def _receiver_idle_add(self, callback):
+        self._receiver_rpc.idle_add = callback
 
     def _receiver_checkpoint(self):
         if self._receiver_stage == 'constructing' and threading.current_thread() is self._receiver_thread:
@@ -210,11 +214,7 @@ class CandidateNagaReceiver(RazerNagaV3ProWireless):
         manager = self._battery_manager
         if manager is not None:
             manager._battery_thread._shutdown = True
-        with self._receiver_state.lock:
-            for completion in self._receiver_replies.values():
-                completion.cancelled = True
-                if not completion.dispatching:
-                    completion.delivered.set()  # Never wait for a queued GLib callback.
+        self._receiver_rpc.cancel_replies()
 
     def _start_receiver_worker(self, worker):
         with self._receiver_state.lock:
@@ -308,106 +308,11 @@ class CandidateNagaReceiver(RazerNagaV3ProWireless):
             # ignore it without changing another device's effect operation.
 
     def add_dbus_method(self, interface_name, function_name, function, in_signature=None, out_signature=None, byte_arrays=False):
-        callback = getattr(function, '__func__', function)
-
-        @wraps(callback)
-        def call(self, *args, reply=None, failure=None, **kwargs):
-            if reply is not None or failure is not None:
-                if not callable(reply) or not callable(failure):
-                    raise ValueError('Both D-Bus completion callbacks are required')
-                self._dispatch_receiver(callback, args, kwargs, reply, failure, out_signature)
-                return None
-            # Internal callers (battery/effect helpers) need the normal OSError
-            # cancellation contract. D-Bus errors are mapped by async completion.
-            with self._receiver_call():
-                return callback(self, *args, **kwargs)
-        # Base copy_func copies code only, dropping signature metadata. Install
-        # candidate async dispatch directly, retaining external D-Bus signatures
-        # and the legacy Python signature used by restore/effect helpers.
-        call.__name__ = function_name
-        signature = inspect.signature(callback)
-        call.__signature__ = signature.replace(parameters=[*signature.parameters.values(),
-                                                           inspect.Parameter('reply', inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None),
-                                                           inspect.Parameter('failure', inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None)])
-        method = dbus.service.method(interface_name, in_signature=in_signature, out_signature=out_signature,
-                                     byte_arrays=byte_arrays, async_callbacks=('reply', 'failure'))(call)
-        method.__signature__ = signature
-        key = next(key for key in self._dbus_class_table if key.endswith('.' + self.__class__.__name__))
-        self._dbus_class_table[key].setdefault(interface_name, {})[function_name] = method
-        setattr(self.__class__, function_name, method)
+        add_async_method(self, interface_name, function_name, function, in_signature, out_signature, byte_arrays,
+                         operation='_receiver_call', dispatch='_dispatch_receiver')
 
     def _dispatch_receiver(self, callback, args, kwargs, reply, failure, out_signature):
-        token, completion = object(), _Reply()
-        delivered = completion.delivered
-
-        def schedule(value, error):
-            def emit():
-                try:
-                    with self._receiver_state.lock:
-                        completion.dispatching = True
-                        current = (not completion.cancelled and self._receiver_stage == 'active' and not self._receiver_stopped.is_set()
-                                   and self._receiver_operations._current is not None and self._receiver_operations._current())
-                    if not current:
-                        failure(dbus.DBusException('Receiver registration retired', name='org.razer.Error.NotReady'))
-                    elif error is not None:
-                        failure(error)
-                    elif not out_signature:
-                        reply()
-                    elif len(tuple(dbus.Signature(out_signature))) == 1:
-                        reply(value)
-                    else:
-                        reply(*value)
-                finally:
-                    with self._receiver_state.lock:
-                        completion.dispatching = False
-                        delivered.set()
-                return False
-            self._receiver_idle_add(emit)
-
-        def run():
-            scheduled = False
-            try:
-                with self._receiver_call():
-                    value = callback(self, *args, **kwargs)
-                    schedule(value, None)
-                    scheduled = True
-                    delivered.wait()
-            except BaseException as error:
-                if not scheduled:
-                    try:
-                        schedule(None, error)
-                        delivered.wait()
-                    except Exception as dispatch_error:
-                        self.logger.warning('Could not complete receiver D-Bus call: %s', dispatch_error)
-            finally:
-                with self._receiver_state.lock:
-                    self._receiver_replies.pop(token, None)
-                    self._receiver_jobs -= 1
-                    self._receiver_state.workers.discard(threading.current_thread())
-                    if not self._receiver_jobs:
-                        self._receiver_jobs_drained.set()
-
-        with self._receiver_state.lock:
-            if self._receiver_stage != 'active' or self._receiver_stopped.is_set():
-                raise dbus.DBusException('Receiver is not ready', name='org.razer.Error.NotReady')
-            if self._receiver_jobs >= 16:
-                raise dbus.DBusException('Receiver request queue is full', name='org.razer.Error.Busy')
-            self._receiver_jobs += 1
-            self._receiver_jobs_drained.clear()
-            self._receiver_replies[token] = completion
-            worker = None
-            try:
-                worker = threading.Thread(target=run, name='razer-receiver-rpc', daemon=True)
-                self._receiver_state.workers.add(worker)
-                worker.start()
-            except BaseException:
-                self._receiver_replies.pop(token, None)
-                self._receiver_jobs -= 1
-                if worker is not None:
-                    self._receiver_state.workers.discard(worker)
-                if not self._receiver_jobs:
-                    self._receiver_jobs_drained.set()
-                raise
+        self._receiver_rpc.dispatch(callback, args, kwargs, reply, failure, out_signature)
 
     def close(self):
         """Candidate cleanup is query-free even on ordinary explicit removal."""
