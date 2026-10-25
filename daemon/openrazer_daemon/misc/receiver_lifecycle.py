@@ -29,6 +29,7 @@ class _Entry:
     cleanup: object = None
     identity: object = None
     retired: bool = False
+    transfer: object = None
 
     @property
     def epoch(self):
@@ -82,6 +83,8 @@ class ReceiverLifecycle:
                 return self._result(error=DiscoveryCancelled())
             entry = self._entries.get(epoch)
             if entry is not None:
+                if entry.transfer is not None:
+                    return self._result(error=OSError(errno.EBUSY, 'An explicit reverse handover owns this route'))
                 if entry.retired:
                     return self._result(error=DiscoveryCancelled())
                 if entry.active is not None:
@@ -99,6 +102,30 @@ class ReceiverLifecycle:
             entry = _Entry(registration)
             self._entries[epoch] = entry
             return self._spawn(entry, 'active', lambda: self._register(entry, kwargs), discovery=True)
+
+    def _reserve_return(self, epoch, kwargs):
+        # Shared lock held. Reserve a route, NOT a serial. A fully drained former
+        # forward source can be forgotten without I/O; never evict a live owner.
+        if (not isinstance(epoch, DiscoveryGeneration) or self._stopping or not self.state.current(epoch)
+                or kwargs.get('device_path') != epoch.sys_path):
+            raise DiscoveryCancelled()
+        for previous in list(self._entries.values()):
+            if previous.epoch.device_id != epoch.device_id:
+                continue
+            owner = previous.registration.owner
+            if (previous.epoch is epoch or previous.active is not None or previous.cleanup is not None
+                    or previous.transfer is not None or previous.epoch in self.state.discovery_workers
+                    or self.state.current(previous.epoch) or owner is None or not owner.drained
+                    or previous.epoch.serial or previous.epoch in self.state.quarantined):
+                raise OSError(errno.EBUSY, 'Candidate receiver route has not drained')
+            del self._entries[previous.epoch]
+        if (epoch.serial or epoch.published or epoch.device_id in self.collection
+                or epoch in self.state.discovery_workers or epoch.device_id in self.state.pending_retries
+                or epoch in self.state.quarantined or len(self._workers) >= MAX_RECEIVER_REGISTRATIONS):
+            raise OSError(errno.EBUSY, 'Reverse destination is already owned or admission is full')
+        entry = _Entry(CandidateReceiverRegistration.deferred(self.state, self.collection, epoch))
+        self._entries[epoch] = entry
+        return entry
 
     def _spawn(self, entry, attribute, action, discovery=False):
         # Shared lock held; own bookkeeping before start and through callbacks.
@@ -179,6 +206,8 @@ class ReceiverLifecycle:
 
     def _retire(self, entry):
         entry.retired = True
+        if entry.transfer is not None:
+            entry.transfer.cancelled.set()
         entry.registration.retire()
 
     def detach(self, epoch):

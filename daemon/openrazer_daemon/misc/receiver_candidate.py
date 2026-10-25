@@ -169,8 +169,9 @@ class CandidateNagaReceiver(RazerNagaV3ProWireless):
             yield
             self._receiver_operations.checkpoint()
 
-    def _read_receiver_serial(self):
-        self._receiver_checkpoint()
+    def _read_receiver_serial(self, *, checkpoint=None):
+        check = self._receiver_checkpoint if checkpoint is None else checkpoint
+        check()
         descriptor = os.open('device_serial', os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=self._receiver_directory)
         try:
             with os.fdopen(descriptor, 'rb') as stream:
@@ -179,10 +180,21 @@ class CandidateNagaReceiver(RazerNagaV3ProWireless):
         finally:
             if descriptor is not None:
                 os.close(descriptor)
-        self._receiver_checkpoint()
+        check()
         if not re.fullmatch(rb'[A-Z0-9]{1,22}\n', value, re.ASCII):
             raise DeviceNotReadyError(errno.EAGAIN, 'Candidate receiver serial is not ready')
         return value[:-1].decode('ascii')
+
+    def verify_unpublished_receiver(self, serial):
+        """Worker-only pinned identity read, not permission for settings or mode."""
+        def check():
+            with self._receiver_state.lock:
+                if (self._receiver_stage != 'unbound' or self._receiver_stopped.is_set()
+                        or threading.current_thread() is not self._receiver_thread
+                        or not self._receiver_state.current(self._receiver_epoch)):
+                    raise DiscoveryCancelled()
+        if self._read_receiver_serial(checkpoint=check) != serial or self._receiver_serial != serial:
+            raise DeviceNotReadyError(errno.ESTALE, 'Prepared receiver identity changed')
 
     def _close_receiver_directory(self):
         directory, self._receiver_directory = self._receiver_directory, None
@@ -441,6 +453,37 @@ class CandidateReceiverRegistration:
                 raise DiscoveryCancelled()
             self._started = True
         self._register(**kwargs)
+
+    def prepare_return(self, serial, **kwargs):
+        """Construct inertly while another exact owner retains the serial claim.
+
+        The caller owns rollback/drain on every failure. No enrollment, mode,
+        workers or publication occurs; a serial string alone cannot publish.
+        """
+        with self.state.lock:
+            if self._started or not self.state.current(self.epoch):
+                raise DiscoveryCancelled()
+            self._started = True
+
+        def expected(value):
+            if value != serial:
+                raise OSError(errno.ESTALE, 'Receiver serial does not match dock source')
+        self._construct(expected, **kwargs)
+        self.verify_prepared(serial)
+
+    def verify_prepared(self, serial):
+        if self.service is None or self.owner is not None or not self._started:
+            raise DiscoveryCancelled()
+        self.service.verify_unpublished_receiver(serial)
+
+    def publish_prepared(self):
+        """Only after atomic claim transfer; caller still owns failure rollback."""
+        with self.state.lock:
+            if (self.service is None or self.owner is not None or not self._started
+                    or self.epoch.serial != self.service.serial
+                    or self.state.claims.get(self.service.serial) is not self.epoch):
+                raise OSError(errno.ESTALE, 'Prepared receiver has no transferred serial claim')
+        self._publish()
 
     def _register(self, **kwargs):
         try:

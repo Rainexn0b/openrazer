@@ -27,6 +27,12 @@ from openrazer_daemon.misc.receiver_handover import CooperativeReceiver
 MAX_DOCK_SETTING_JOBS = 16
 
 
+def _drained_event():
+    event = threading.Event()
+    event.set()
+    return event
+
+
 @dataclass(eq=False)
 class _Child:
     epoch: object
@@ -37,6 +43,8 @@ class _Child:
     available: bool = False
     retired: bool = False
     setting_jobs: int = 0
+    setting_workers: set = field(default_factory=set)
+    jobs_drained: threading.Event = field(default_factory=_drained_event)
     _construction_resources: ConstructionResources = field(default_factory=ConstructionResources)
 
 
@@ -51,6 +59,7 @@ class _Parent:
     retired: bool = False
     retiring: list = field(default_factory=list)
     receivers: list = field(default_factory=list)
+    returning: object = None
 
 
 class DockLifecycle:
@@ -112,6 +121,11 @@ class DockLifecycle:
                 return self._failed(error)
             return self._request_refresh(parent, path, receiver)
 
+    def return_to_receiver(self, identity, receivers, epoch, **kwargs):
+        """Explicit, held-claim reverse transfer; never infer a return from PID."""
+        from openrazer_daemon.misc.dock_return import return_to_receiver
+        return return_to_receiver(self, identity, receivers, epoch, kwargs)
+
     def _request_refresh(self, parent, path, receiver=None):
         with self.state.lock:
             if self._stopping or self.state.stopping or not self.collection.is_current(parent):
@@ -123,13 +137,15 @@ class DockLifecycle:
                 self._parents[key] = entry
             elif entry.identity is not parent or entry.path != str(path) or entry.retired:
                 return self._failed(OSError(errno.EBUSY, 'Previous dock registration has not drained'))
+            if entry.returning is not None:
+                return self._failed(OSError(errno.EBUSY, 'An explicit reverse handover is active'))
             if entry.active is not None:
                 if receiver is not None:
                     return self._failed(OSError(errno.EBUSY, 'Another discovery/handover request is active'))
                 return entry.active
             return self._spawn(entry, 'active', lambda current: self._refresh(current, receiver))
 
-    def _spawn(self, entry, attribute, action):
+    def _spawn(self, entry, attribute, action, *, before=None):
         # Caller holds the shared lock. The worker cannot enter I/O until it has
         # left that lock. Own it before start, and through Future callbacks.
         future = Future()
@@ -138,9 +154,9 @@ class DockLifecycle:
         def finished():
             if getattr(entry, attribute) is future:
                 setattr(entry, attribute, None)
-        return self._start_worker(entry, future, action, finished)
+        return self._start_worker(entry, future, action, finished, before=before)
 
-    def _start_worker(self, entry, future, action, finished, released=None):
+    def _start_worker(self, entry, future, action, finished, released=None, *, before=None, admitted=None):
         # Caller holds the shared lock. finished clears coalescing bookkeeping;
         # released frees admission only after Future callbacks. Both are I/O-free
         # and run under that lock, including thread construction/start failures.
@@ -148,6 +164,8 @@ class DockLifecycle:
             result, error = None, None
             try:
                 if future.set_running_or_notify_cancel():
+                    if before is not None:
+                        before()  # External drain only, before taking the route gate.
                     with self.state.gate(entry.identity.route.device_id + '/slot1'):
                         result = action(entry)
             except BaseException as caught:
@@ -179,6 +197,8 @@ class DockLifecycle:
         self._workers.add(worker)
         self.state.workers.add(worker)
         try:
+            if admitted is not None:
+                admitted(worker)
             worker.start()
         except BaseException as error:
             self._workers.discard(worker)
@@ -386,10 +406,20 @@ class DockLifecycle:
         if child.setting_jobs >= MAX_DOCK_SETTING_JOBS:
             return self._failed(OSError(errno.EBUSY, 'Dock setting request queue is full'))
         child.setting_jobs += 1
+        child.jobs_drained.clear()
+        admission = []
+
+        def admitted(worker):
+            admission.append(worker)
+            child.setting_workers.add(worker)
 
         def released():
             child.setting_jobs -= 1
-        return self._start_worker(entry, Future(), action, lambda: None, released)
+            if admission:
+                child.setting_workers.discard(admission[0])
+            if not child.setting_jobs:
+                child.jobs_drained.set()
+        return self._start_worker(entry, Future(), action, lambda: None, released, admitted=admitted)
 
     def read_setting(self, identity, setting):
         if not isinstance(setting, DockSetting):
@@ -483,15 +513,20 @@ class DockLifecycle:
                 return self._failed(DiscoveryCancelled())
             if entry.cleanup is not None:
                 return entry.cleanup
-            return self._spawn(entry, 'cleanup', self._cleanup)
+            before = None if entry.returning is None else entry.returning.finished.wait
+            return self._spawn(entry, 'cleanup', self._cleanup, before=before)
 
     def _retire_parent(self, entry):
         entry.retired = True
+        if entry.returning is not None:
+            entry.returning.cancel()
         if entry.control is not None:
             entry.control.retire()
         self._retire_child(entry)
 
     def _cleanup(self, entry):
+        if entry.returning is not None:
+            raise OSError(errno.EBUSY, 'Reverse handover still owns dock cleanup')
         complete = self._drain_children(entry)
         if not self._drain_receivers(entry):
             complete = False
