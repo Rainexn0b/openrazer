@@ -1,23 +1,26 @@
 # Naga V3 Pro Dock And 8 kHz Implementation Plan
 
-Created: 2026-10-20. Last updated: 2026-10-25.
-Status: Phases 0–3 complete locally in source/software; Phase 4 in progress.
+Created: 2026-10-20. Last updated: 2026-10-26.
+Status: Phases 0–4 complete locally in source/software; Phase 5 pending.
 Implementation was requested after this plan was created. Installation/hardware
 operations and remote promotion remain separately gated. See the
 [validation record](naga-v3-pro-dock-8k-validation.md) and selected local
 [transport/identity contracts](naga-v3-pro-dock-contracts.md).
 
-Checkpoint: 516 isolated source tests pass with zero skips; the original 55 compat
+Checkpoint: 542 isolated source tests pass with zero skips; the original 55 compat
 tests pass independently. The integrated accessory lifetime/notification harness
-passes 1,867 cases per compiler, including descriptor and callback-drain checks.
+passes 1,872 cases per compiler, including descriptor and callback-drain checks.
 The dock protocol core passes 140,157 cases per compiler and the standalone state
-harness passes 31 scenarios. The new verified-session harness passes 65,715
+harness passes 33 scenarios. The verified-session harness passes 65,715
 cases per compiler; the settings-vector harness adds 524,646 cases per compiler.
-All ten GCC/Clang ASan/UBSan variants pass ten repeated runs. Shared state is
+The eight affected GCC/Clang ASan/UBSan variants pass ten repeated runs; unchanged
+protocol helpers retain their earlier repeat evidence. Shared state is
 attached to probe/raw/teardown; verified polling, scroll, DPI and lighting relay
-are available in candidate kernel sysfs only. Lighting confirms ACK/identity,
+are available through candidate kernel sysfs and separately opted-in settings.
+Lighting confirms ACK/identity,
 not visual effect readback; no hardware acceptance is claimed.
-The unchanged C tree retains strict builds of all four modules against both available kernel/header configurations;
+The DPI-extended C tree has fresh strict builds of all four modules against
+`7.3.0-5-cachyos` (Clang/LLVM) and `6.18.55-2-cachyos-lts` (GCC);
 276 physical profile API/settings inventories match the Phase 2 entry checkpoint,
 and generated fixtures/AppStream remain byte-for-byte reproducible. Only the Dock
 Pro fixture intentionally gains the passive and verified-session files; other
@@ -44,9 +47,11 @@ passive notifications, bounded/coalesced verification and exact-identity transpo
 signals. Logical children are excluded from legacy physical loops. The selected
 settings policy is requested-only persistence, no legacy migration and explicit-only
 restore. Storage load precedes parent I/O/publication; storage conflicts also block
-already-persisted restores. Default activation and announced-DPI integration remain
-pending. All 328 Phase 4 tests pass 25 repeated runs. These are source/software
-results only: remaining dock settings integration, candidate packages and physical
+already-persisted restores. Identity/sequence-bound passive DPI now updates only
+observations; post-operation floors reject older reports without RF polling or
+changes to pending intent. Default activation remains closed. All 354 Phase 4
+tests pass 25 repeated runs. These are source/software
+results only: Naga Control integration, candidate packages and physical
 acceptance are still pending. Detailed results and the compiler-version notice
 are retained in the validation record.
 
@@ -335,7 +340,7 @@ not a visual or effective-frequency measurement.
   The explicit adapter/coordinator preserve raw errors, keep unknown children
   registered but unavailable, and retire confirmed down/replacement. Guarded
   daemon events now propagate this distinction without false removal signals.
-- [ ] Preserve requested settings through unavailable restores; update observed
+- [x] Preserve requested settings through unavailable restores; update observed
   polling from hardware and confirm writes before saving success. Handle DPI reports
   without unnecessary RF traffic or overwriting explicitly pending application intent.
   - [x] Explicit bounded async read/write/restore jobs at `32b86ecc`; exact live
@@ -358,8 +363,13 @@ not a visual or effective-frequency measurement.
     Private `_candidate_dock_settings=False` additionally requires opted-in docks
     and `_candidate_dock_intent_path`; no CLI/config/default activation is added.
     Tested settings/cohort/client implementation: `ddbde6b3`.
-  - [ ] Integrate identity-bound announced DPI without overwriting pending intent.
-    The existing unversioned passive DPI file is not authorization or current-state proof.
+  - [x] Integrate identity/sequence-bound announced DPI without overwriting pending
+    intent or requesting RF traffic. Add cached-only `mouse_dpi_observation`, with
+    no unversioned fallback, a separately owned watcher and bounded callback-held
+    passive admission. Explicit DPI/stage operations fence older reports; failed
+    fences/uncertain operations rebase without publishing the first later sample.
+    Samples never authorize a child, confirm pending requests or modify persistence.
+    Kernel/fixture checkpoint: `f9a6e9fc`; daemon/software-exit checkpoint: `33bbaa28`.
 - [x] Keep the dock's mode independent. A child's unsupported/no-op mode write
   must not masquerade as verified Naga software mode. Define an explicit capability/result.
   The logical service returns `org.razer.Error.NotSupported` for both mouse mode
@@ -367,13 +377,15 @@ not a visual or effective-frequency measurement.
 - [ ] If pairing is included, use asynchronous scan/result/explicit-pair steps.
   Do not adopt the blocking `pairAnyNearbyMouse` convenience method. Scanning
   must be explicit, warn of input interruption, and never start automatically.
+  Pairing is deliberately not included in this already-paired, settings-only scope;
+  this optional future feature does not block the Phase 4 software exit.
 
 **Exit:** isolated fake D-Bus/client tests prove discovery, replacement,
 handover, mode semantics, failed writes, persistence, and clean shutdown.
 
-Current Phase 4 checkpoint includes guarded asynchronous dock and receiver
+The Phase 4 software exit includes guarded asynchronous dock and receiver
 discovery/removal/shutdown, passive notifications, exact-identity transport signals
-and separately opted-in logical settings, not that exit. All three private boolean
+and separately opted-in logical settings. All three private boolean
 opt-ins default to false; the intent path defaults to absent, with no CLI/config/default
 activation. Child controls duplicate verified parent pins rather than reopen
 reusable paths. Watchers and managed work are
@@ -382,8 +394,9 @@ effect, persistence or suspend/resume loops. Both explicit handover directions
 are integrated with signals but are never requested by notification events.
 Generation-bound settings RPCs require explicit isolated-file selection and load
 before device I/O/publication. Restores are explicit only; no startup, reconnect,
-notification or handover applies saved requests. Default activation and the
-identity-bound announced-DPI policy remain pending.
+notification or handover applies saved requests. DPI-only events consume coherent
+cached samples without verification/RF queries and cannot revive unknown children.
+Default activation, Naga Control, candidate packaging and hardware acceptance remain gated.
 The logical dock child inherits no receiver monitor, pairing/scan or remapping;
 ordinary physical profiles retain their exact APIs and startup behavior.
 

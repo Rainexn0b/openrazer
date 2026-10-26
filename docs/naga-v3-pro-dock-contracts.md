@@ -126,6 +126,75 @@ The generated fake files use empty unknown placeholders; ordinary files cannot
 model the kernel's `EAGAIN`/`ENODATA` read errors and must not be mistaken for a
 confirmed disconnection.
 
+## Identity-Bound Passive DPI Announcements
+
+The candidate adds read-only `mouse_dpi_observation` (`0440`), independently of
+the legacy `mouse_reported_dpi` format. One atomic cached snapshot returns:
+
+```text
+1:instance:generation:1:00e8:SERIAL:sequence:x:y\n
+```
+
+Identity is the same kernel instance/generation/slot/PID/serial tuple used by
+verified sessions, **not** the daemon's registration generation. Both coordinates
+must be `100..50000`; inactive, unconfirmed, down or absent/unusable samples return
+`ENODATA`. Reading or acknowledging this file performs **no USB/RF command**.
+It neither establishes an identity nor authorizes a child/settings operation.
+The unversioned file is never a fallback for the daemon.
+
+`sequence` is nonzero unsigned 64-bit, scoped to that kernel identity generation.
+Every valid announcement increments it, including equal values: an equal value
+after an explicit host DPI change is still a new report. Invalid/stale-source
+reports cannot advance it. Identity retirement clears the sample and resets the
+sequence; exhaustion never wraps into old authority and disables further samples
+until identity retirement. Setters/getters never manufacture an announcement.
+Legacy changed-value return conventions and the unversioned file format remain
+unchanged; equal reports now also notify passive readers. Kernel work coalesces
+notifications and retains existing source/control lifetime guards.
+
+Only the separately opted-in settings manager enables daemon consumption.
+A second owned passive watcher acknowledges this file, not a live DPI getter or
+`mouse_identity`. DPI notifications admit bounded cached-only jobs; they never
+request discovery, RF verification, pairing, handover, restore or persistence.
+At most 16 passive admissions exist, one per exact parent plus a dirty bit,
+retaining admission through Future callbacks. Workers share the lifecycle's
+slot gate with explicit settings/replacement and recheck exact parent/child
+ownership/readiness and the returned kernel target around I/O.
+
+Publication/handover and successful link verification can also request a cached
+sample, without an additional RF query. An unknown child is not made ready by
+a DPI event. Missing versioned attributes on older candidates disable this
+watcher without falling back or reopening automatically; settings remain usable.
+Bad/absent/mismatched samples clear only an announcement-derived DPI observation,
+not unrelated observations, confirmed writes, requested intent or readiness.
+Watcher construction/thread failures unwind both descriptors and registration;
+retirement and shutdown stop/drain it without cleanup-time queries or self-join.
+
+### Ordering Against Explicit Settings
+
+An accepted newer sequence updates memory-only observed DPI using the existing
+snapshot status `observed`. It never replaces the requested values/revision,
+marks a pending intent applied, changes persistence, or schedules a physical
+write. An equal report is not an apply ACK. Existing confirmation is retained
+when a report merely agrees with an already confirmed current request; a new
+different report leaves that request visibly pending, without automatic restore.
+
+After successful explicit DPI or DPI-stage read/write operations, a cached-only
+sample under the same route gate establishes a sequence floor. Queued/duplicate/
+reordered reports at or below that floor cannot overwrite newer explicit
+observations. The floor never decreases. If that sample is unavailable, or a
+DPI-related physical operation fails, the next valid passive sample only rebases
+the floor and is not published; a subsequent greater sequence is required.
+Revalidation remains explicit or link-event-driven, never DPI-event-driven.
+
+This conservative fence can discard a real report concurrent with a host
+operation. Host receive ordering is not a firmware timestamp, RF lease or proof
+that a delayed announcement describes current hardware state. Consumers needing
+a verified current value must explicitly read `mouse_dpi`. Snapshots remain
+query-free and expose the last accepted reported observation, not a fabricated
+RF getter result. No sequence/source marker is persisted or added to the settings
+wire schema; kernel and daemon lifetimes remain independently guarded.
+
 ## On-Demand Kernel Identity And Polling Sessions
 
 The candidate adds two control-interface files. These are local kernel contracts,
@@ -278,9 +347,9 @@ Constructing/binding/retiring/closing sessions does not query a mouse or change
 mode. No receiver monitor, pairing or scanning is inherited.
 
 The unversioned passive `mouse_reported_dpi` file is deliberately not consumed by
-this adapter as an identity-bound current-DPI observation. Notification integration
-and pending-intent policy remain separate work; it cannot authorize a child or
-override an application's pending DPI request.
+this adapter. Only the distinct versioned passive snapshot above can contribute
+an identity-bound announced observation; it cannot authorize a child or override
+an application's pending DPI request.
 
 ## Explicit Worker-Owned Child Registration
 
@@ -356,7 +425,8 @@ another mouse's intent or select defaults. No pairing, scanning or mode I/O is a
   retires/drains without a cleanup query. No error triggers rewrite/retry/rollback.
 - Observations, applied-intent markers and ACK state are memory-only and belong
   to the exact registration. Retirement/restart cannot turn them into current
-  hardware state. The unversioned passive announced-DPI file is still not consumed.
+  hardware state. The unversioned passive announced-DPI file is still not consumed;
+  the separate versioned path follows the ordering policy above.
 
 Snapshots distinguish `requested`, `revision`, `observed`, `observation_status`,
 `pending` and `requested_persisted`. Pending means the current intent has not been
@@ -878,8 +948,8 @@ owners' ledgers. Raw constructor failures are retained without an automatic
 same-request release retry. Watcher stop, teardown and retries are query-free.
 
 This is software-validated guarded discovery, not default activation or firmware/
-hardware acceptance. Settings RPC advertisement, cohort persistence/restore policy
-and identity-bound announced DPI remain pending. There is no automatic handover,
+hardware acceptance. Separate opt-in settings/cohort persistence and identity-bound
+announced DPI are described above. There is no automatic handover,
 mouse settings restore, input grab, remapping, pairing, scan or package promotion.
 
 ## Adoption And Scope Boundaries
@@ -893,9 +963,11 @@ are implemented, as are the actual candidate receiver and guarded asynchronous
 daemon receiver registration/removal/shutdown integration and explicit held-claim
 reverse handover. The guarded physical dock parent, shared bounded dispatcher,
 private asynchronous daemon dock discovery/notifications and transport signals
-are implemented. Default activation, settings RPC wiring, cohort persistence
-activation, announced-DPI integration and Phase 5 consumers remain unimplemented.
-Type and lifecycle tests must accompany those integrations.
+are implemented, as are separately opted-in generation-bound settings, the selected
+isolated intent cohort, and bounded identity/sequence-bound passive DPI consumption.
+Phase 4's local source/software exit is complete; default activation, Phase 5
+consumers, coordinated packages and physical acceptance remain gated. Type and
+lifecycle tests must accompany those later integrations.
 No additional physical registry profiles, pairing GUI, automatic scans, remote pins, package
 versions, or existing tags are changed by this decision.
 

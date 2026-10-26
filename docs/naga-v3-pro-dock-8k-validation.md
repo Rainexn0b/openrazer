@@ -2491,9 +2491,134 @@ restarts above are private-bus tests only. Compat/v1 remain `26b0eeb5`; unrelate
 checkout work and package pins/manifests are untouched. Announce a controlled
 hardware checkpoint before requesting any connected-device action.
 
+## Phase 4 Identity-Bound Passive DPI And Software Exit
+
+Date: 2026-10-26. Status: **Phase 4 source/software exit complete with private
+opt-ins**, not default activation, Naga Control, packaging or hardware acceptance.
+Entry: `f4b8aadb`. Kernel ABI/state/fixture functionality is separately committed
+at `f9a6e9fc`; daemon consumption is a separate functionality commit at
+`33bbaa28d3264a674eaf640214cf09b7a64143a1`. No unrelated
+behavior-preserving refactor is bundled into either change. Exact source and
+artifact bindings are recorded by `phase4-dpi-checkpoint.json`.
+
+### Atomic Passive Identity And Sample Ordering
+
+New read-only `mouse_dpi_observation` returns one cached version-1 identity/
+sequence/DPI tuple. It performs no USB/RF query, requires a confirmed live Naga
+identity, and rejects unavailable/out-of-contract values. The legacy unversioned
+format is unchanged and is never a daemon fallback. Each valid announcement,
+including equal values, advances a generation-scoped unsigned-64 sequence.
+Retirement resets it; exhaustion invalidates samples without wraparound or
+fabricating transport ownership. Host setters/getters do not synthesize reports.
+The existing bounded decoder, source ownership, spin-locked snapshot, work queue
+and teardown ledger are reused; direct mouse/receiver code is unchanged.
+
+Only the opted-in settings cohort enables a separately owned passive watcher
+and bounded DPI consumer. DPI-only notifications never request identity/RF
+verification, pairing, handover, restore or persistence. One admission per exact
+parent plus a dirty bit, at most 16 overall, remains held through Future callbacks.
+Jobs use the existing lifecycle slot gate and exact parent/child/kernel-target
+guards. Unknown children cannot be revived by DPI. Missing versioned attributes
+on older candidates leave settings usable with no watcher or unversioned fallback.
+
+Successful explicit DPI/DPI-stage reads and writes establish a cached-only
+sequence floor after their I/O under that same route gate. Older, duplicate or
+reordered samples cannot replace newer explicit observations. Failed fence reads
+or uncertain physical operations require discarding the next valid rebase sample;
+the known floor never decreases. Malformed/absent/foreign samples clear only
+announcement-derived observations, not confirmed writes or unrelated readiness.
+
+Newer accepted reports update memory-only `observed` DPI. They preserve requested
+values/revision and persistence, cannot clear unapplied intent even when equal,
+and never trigger physical writes. The existing settings wire schema/native
+parser remains unchanged. This is a last-reported observation, not an RF getter,
+apply ACK, firmware timestamp or guarantee about delayed reports/current hardware.
+The conservative fence may discard a real concurrent report; explicit reads are
+required for verified current DPI. Finite host guards do not establish an RF lease.
+
+### Coverage And Accepted Evidence
+
+The **26 new tests** comprise 21 parser/session/lifecycle/watcher tests and five
+actual-daemon/private-bus tests. They cover target/schema/sequence/vector rejection,
+pending intent during delayed samples, query/write/stage fences, failed fences,
+uncertain writes and explicit revalidation, sequence replay, bounded callback-held
+admission, thread failures, queued/in-flight retirement, unknown readiness,
+descriptor/thread rollback, missing attributes and watcher self-join rejection.
+Private-bus tests drive the real watcher via a test-owned pipe and prove unchanged
+intent-file bytes, no extra RF identity reads or setting writes, strict old-sample
+rejection and a responsive GLib loop while a passive sample blocks.
+
+The real-source C state harness adds sequence/deduplication/range/retirement/
+exhaustion checks. Integrated accessory tests exercise the new sysfs reader,
+notification publication and failure/unwind ownership while retaining all prior
+assertions. Only those two prior harness files are extended; other previous tests
+remain byte-for-byte unchanged. The generator gains one explicit read-only unknown
+placeholder entry; only the Dock Pro fixture changes. All 276 fixtures and
+AppStream reproduce byte-for-byte in an owned temporary Git copy.
+
+Four retained in-memory mutations are rejected by exactly one intended unittest
+failure each: omitting target matching, omitting the post-operation fence,
+promoting an equal announcement into applied intent, and permitting sequence
+wraparound. The fence experiment also removes only its scripted expected passive
+reads, so the failure tests ordering rather than leftover test I/O. Working files
+are never mutated. These are sensitivity evidence, not compat-baseline defects.
+
+| Check | Result |
+| --- | --- |
+| Complete isolated suite | **542 passed, zero skips**, no ignored exceptions/tracebacks |
+| Original focused compat suite | **55 passed** independently |
+| Combined Phase 4 repeats | **25 runs of all 354 tests**, 8,850 passing unittest invocations |
+| Affected sanitized C harnesses | **10 runs of eight GCC/Clang ASan/UBSan tests**, all pass |
+| C scenarios | State: **33**; integrated accessory lifetime: **1,872**; verified sessions: **65,715**; setting vectors: **524,646**, per compiler |
+| Strict modules | All four modules built with `KCFLAGS=-Wall -Werror` on **7.3.0-5-cachyos / Clang+LLVM** and **6.18.55-2-cachyos-lts / GCC**, no compiler-mismatch notices |
+| Quality | Full project Python/C formatting, strict client/create-fake-device typing (15 files), errors-only Pylint, bytecode and whitespace pass |
+| Preservation | All **276** physical endpoint/settings inventories, physical profiles/base, daemon/CLI/default opt-ins, receiver/handover owners, settings RPC/native client and isolated file owner unchanged |
+| Generation | All **276 fixtures** and AppStream reproduce; only the new Dock Pro passive placeholder and its generator metadata are added |
+
+The available current headers changed since the earlier checkpoints: fresh builds
+use `7.3.0-5-cachyos`, not the previously recorded `7.2.10-1-cachyos`. Module files,
+hashes and build logs are retained, **not installed or loaded**. Lint uses the
+retained isolated Astroid 4.0.4 wheel with Pylint and temporary caches, without
+changing system packages. The expanded **496-file** source/script/fixture manifest
+also inventories additional tracked build/script files beyond the previous scope.
+The compiled and tested driver tree is `4a341cfb76d1bb15da8ce88ce8e9ea5b971e59fd`.
+
+Draft-only fixture cleanup/formatting issues and an initial generator-runner
+missing its temporary Git index were corrected. The generator's new metadata
+entry was then included in the accepted source. Partial earlier repeats and the
+earlier sanitizer batch's whole-source hash mismatch are not final acceptance;
+all accepted reports bind the corrected manifest. No accepted-source failure is waived.
+
+Artifacts under
+`<git-common-dir>/opencode-validations/naga-v3-pro-dock-8k/2026-10-26/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `phase4-dpi-accepted-tests.json` | `20b2e9bbb2182d519c596322aa15ea54c8bed15bde3065c660c05a7d5c317e03` |
+| `phase4-dpi-accepted-stress.json` | `572a88b576559bea19f5a7aaca5697e741b9fad42c35127759d7c7b9c0cc1fc8` |
+| `phase4-dpi-accepted-quality.json` | `5e65c83a1fa635bd483c831bbe88dc2b16eb5a5d986605520c9ca1831c882710` |
+| `phase4-dpi-accepted-preservation.json` | `2d3c6b08058f21949e9eb51cab6f59faa5a08fd5a00cbd34bc0293aba2e1cded` |
+| `phase4-dpi-kernels.json` | `cc38fc28c41d096660dcb66d59ea8d1bc8cb787bea898be3df506ebc14d7a219` |
+| `phase4-dpi-accepted-sanitizers.json` | `806edb378337f47034ba7c5960c318bfce318b2144686c78c8a85a7bc2602cde` |
+| `phase4-dpi-accepted-generation.json` | `884987d02e351c1d6a1f0e678baa124b0896b9db276fe6e6c5a6865e5917d163` |
+| `phase4-dpi-sensitivity.json` | `237fff838f2fff58d13259206b1d0e8a8341d016320fee2b6c9a3e192e762f50` |
+| `phase4-dpi-mutations.py` | `db394bfa8a375cc774a9b27a62a8f5ec842bc39b3736c03f4b285fb141b448fe` |
+| `phase4-dpi-validator.py` | `20345b6e715a6729d8d7ea4f7aa7d7a07fb34433e2b8fa3c31a4fd4cef741fbf` |
+| `phase4-dpi-checkpoint.json` | `e0b4201cf7bf7480cdb8094cc16f7ea37de234ad824d141965d4d8fcae3e3237` |
+
+Phase 4's local software exit now covers guarded discovery/replacement, both
+explicit held-claim handovers, mode semantics, generation-bound settings,
+requested-only persistence, identity-bound passive DPI and clean shutdown.
+Pairing is deliberately excluded from this already-paired scope. Default activation
+remains closed; Naga Control, package cohorts and hardware acceptance are next.
+No candidate installation, module load, production daemon restart, connected-device
+action, pairing/scan, implementation push or baseline promotion occurred. Compat/v1
+remain `26b0eeb5`; unrelated checkout work and package pins/manifests are untouched.
+Announce a controlled hardware checkpoint before requesting any connected-device action.
+
 ## Outstanding Gates
 
-Default candidate activation, identity-bound announced-DPI integration,
+Default candidate activation,
 control-panel changes, candidate packages and every physical acceptance scenario
 are pending. Current kernel compilation does not validate those future consumers
 or physical firmware behavior. The package recipes' original 55-test manifests and Naga
