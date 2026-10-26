@@ -106,6 +106,7 @@ static int razer_dock_state_retire(struct razer_dock_state *state)
     memset(snapshot->serial, 0, sizeof(snapshot->serial));
     snapshot->dpi_valid = false;
     snapshot->dpi_x = snapshot->dpi_y = 0;
+    snapshot->dpi_sequence = 0;
     if (snapshot->token.generation == U64_MAX) {
         snapshot->active = false;
         return -EOVERFLOW;
@@ -309,12 +310,21 @@ static int razer_dock_state_apply(struct razer_dock_state *state, struct razer_d
         err = -ENODATA;
     } else if (!event->value.dpi.x || !event->value.dpi.y || event->value.dpi.x > 50000 || event->value.dpi.y > 50000) {
         err = -ERANGE;
-    } else if (!snapshot->dpi_valid || snapshot->dpi_x != event->value.dpi.x || snapshot->dpi_y != event->value.dpi.y) {
+    } else if (snapshot->dpi_sequence == U64_MAX) {
+        snapshot->dpi_valid = false;
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_DPI);
+        err = -EOVERFLOW;
+    } else {
+        /* Count every valid announcement, including equal values after a host
+         * setting operation. Never manufacture an announcement from a setter.
+         * Keep the existing changed-value return convention for legacy callers.
+         */
+        err = !snapshot->dpi_valid || snapshot->dpi_x != event->value.dpi.x || snapshot->dpi_y != event->value.dpi.y;
         snapshot->dpi_x = event->value.dpi.x;
         snapshot->dpi_y = event->value.dpi.y;
         snapshot->dpi_valid = true;
+        ++snapshot->dpi_sequence;
         razer_dock_state_changed(state, RAZER_DOCK_CHANGE_DPI);
-        err = 1;
     }
     return err;
 }

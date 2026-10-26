@@ -425,9 +425,12 @@ static void test_identity(void)
     struct razer_dock_snapshot current = confirm(&f, "AA123456");
     assert(razer_dock_state_check(f.state, old) == -ESTALE);
     assert(dpi_report(f.state, current.token, 50000, 50000) == 1);
+    assert(snapshot(f.state).dpi_sequence == 1);
     assert(dpi_report(f.state, current.token, 50000, 50000) == 0);
+    assert(snapshot(f.state).dpi_sequence == 2); /* Equal values are still new reports. */
     assert(dpi_report(f.state, current.token, 0, 800) == -ERANGE);
     assert(dpi_report(f.state, current.token, 50001, 800) == -ERANGE);
+    assert(snapshot(f.state).dpi_sequence == 2);
     struct razer_dock_snapshot same = confirm(&f, "AA123456");
     assert(same.token.generation == current.token.generation && same.dpi_valid);
     run_work(&f.state->work);
@@ -436,6 +439,7 @@ static void test_identity(void)
     run_work(&f.state->work); assert(notified_changes == RAZER_DOCK_CHANGE_DPI);
     same = confirm(&f, "BB123456");
     assert(same.token.generation != current.token.generation && !same.dpi_valid);
+    assert(same.dpi_sequence == 0);
     assert(dpi_report(f.state, current.token, 1600, 1600) == -ESTALE);
     assert(link_report(f.state, current.token, false) == -ESTALE);
     assert(link_report(f.state, same.token, false) == 1);
@@ -452,6 +456,23 @@ static void test_identity(void)
     assert(razer_dock_state_invalidate(f.state, current.token) == -ESTALE);
     assert(same.identity_valid);
     finish(&f);
+}
+
+static void test_dpi_sequence_exhaustion(void)
+{
+    struct fixture f; init(&f); acquire(&f); bind(&f);
+    struct razer_dock_snapshot current = confirm(&f, "AA123456");
+    f.state->snapshot.dpi_sequence = U64_MAX - 1;
+    assert(dpi_report(f.state, current.token, 800, 1600) == 1);
+    assert(snapshot(f.state).dpi_sequence == U64_MAX && snapshot(f.state).dpi_valid);
+    assert(dpi_report(f.state, current.token, 800, 1600) == -EOVERFLOW);
+    assert(snapshot(f.state).dpi_sequence == U64_MAX && !snapshot(f.state).dpi_valid);
+    assert(dpi_report(f.state, current.token, 1600, 3200) == -EOVERFLOW);
+    struct razer_dock_snapshot next = confirm(&f, "BB123456");
+    assert(next.token.generation != current.token.generation && next.dpi_sequence == 0);
+    assert(dpi_report(f.state, next.token, 800, 1600) == 1);
+    assert(snapshot(f.state).dpi_sequence == 1);
+    finish(&f); ++cases;
 }
 
 static void test_confirmation_failures(void)
@@ -703,7 +724,7 @@ int main(int argc, char **argv)
     const struct rlimit no_core = {0, 0}; assert(setrlimit(RLIMIT_CORE, &no_core) == 0);
     assert(argc == 2); registry_mutex = &razer_dock_states_lock;
     if (!strcmp(argv[1], "references")) { test_references(); test_subscription(); test_parallel_acquisition(); test_sibling_detach(); }
-    else if (!strcmp(argv[1], "identity")) { test_identity(); test_confirmation_failures(); }
+    else if (!strcmp(argv[1], "identity")) { test_identity(); test_confirmation_failures(); test_dpi_sequence_exhaustion(); }
     else if (!strcmp(argv[1], "notification")) test_blocked_notification();
     else if (!strcmp(argv[1], "drain")) test_final_put_reacquire();
     else if (!strcmp(argv[1], "requeue")) test_notification_requeue();

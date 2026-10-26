@@ -29,6 +29,7 @@ struct razer_dock_snapshot {
     char serial[RAZER_DOCK_SERIAL_MAX + 1];
     bool dpi_valid;
     u16 dpi_x, dpi_y;
+    u64 dpi_sequence;
 };
 
 enum razer_dock_change {

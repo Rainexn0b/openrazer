@@ -2471,6 +2471,29 @@ static ssize_t razer_attr_read_mouse_reported_dpi(struct device *dev, struct dev
 static DEVICE_ATTR(mouse_connected,                        0440, razer_attr_read_mouse_connected,               NULL);
 static DEVICE_ATTR(mouse_reported_dpi,                     0440, razer_attr_read_mouse_reported_dpi,            NULL);
 
+/* Atomic cached identity/sample only: no RF query and no unversioned fallback.
+ * Sequence is scoped to the kernel instance/generation, not daemon lifetime.
+ */
+static ssize_t razer_attr_read_mouse_dpi_observation(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_accessory_device *device = dev_get_drvdata(dev);
+    struct razer_dock_snapshot snapshot;
+
+    if (!device || !device->dock)
+        return -ENODEV;
+    razer_dock_state_snapshot(device->dock, &snapshot);
+    if (!snapshot.active || snapshot.link != RAZER_DOCK_LINK_UP || !snapshot.identity_valid ||
+        snapshot.pid != 0x00e8 || !snapshot.dpi_valid || !snapshot.dpi_sequence ||
+        snapshot.dpi_x < 100 || snapshot.dpi_y < 100)
+        return -ENODATA;
+    return sysfs_emit(buf, "1:%llu:%llu:1:00e8:%s:%llu:%u:%u\n",
+                      (unsigned long long)snapshot.token.instance,
+                      (unsigned long long)snapshot.token.generation, snapshot.serial,
+                      (unsigned long long)snapshot.dpi_sequence, snapshot.dpi_x, snapshot.dpi_y);
+}
+
+static DEVICE_ATTR(mouse_dpi_observation,                  0440, razer_attr_read_mouse_dpi_observation,         NULL);
+
 static int razer_accessory_dock_ready(struct razer_accessory_device *device)
 {
     if (!device || !device->dock || device->dock_role != RAZER_DOCK_INTERFACE_CONTROL)
@@ -2607,8 +2630,10 @@ static void razer_accessory_dock_notify(struct hid_device *hdev, const struct ra
 {
     if (changes & RAZER_DOCK_CHANGE_LINK)
         sysfs_notify(&hdev->dev.kobj, NULL, "mouse_connected");
-    if (changes & (RAZER_DOCK_CHANGE_DPI | RAZER_DOCK_CHANGE_IDENTITY))
+    if (changes & (RAZER_DOCK_CHANGE_DPI | RAZER_DOCK_CHANGE_IDENTITY)) {
         sysfs_notify(&hdev->dev.kobj, NULL, "mouse_reported_dpi");
+        sysfs_notify(&hdev->dev.kobj, NULL, "mouse_dpi_observation");
+    }
     if (changes & RAZER_DOCK_CHANGE_IDENTITY)
         sysfs_notify(&hdev->dev.kobj, NULL, "mouse_identity");
 }
@@ -2991,6 +3016,7 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
         case USB_DEVICE_ID_RAZER_MOUSE_DOCK_PRO:
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_connected);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_reported_dpi);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_dpi_observation);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_identity);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_poll_rate);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_dpi);

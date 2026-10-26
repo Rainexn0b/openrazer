@@ -139,6 +139,8 @@ static void check_callback_data(struct binding *b)
         assert(length == -EAGAIN || length == 2);
         length = razer_attr_read_mouse_reported_dpi(&b->hdev.dev, NULL, output);
         assert(length == -ENODATA || length > 0);
+        length = razer_attr_read_mouse_dpi_observation(&b->hdev.dev, NULL, output);
+        assert(length == -ENODATA || length > 0);
     }
     atomic_fetch_add(&b->reader_calls, 1);
 }
@@ -301,8 +303,9 @@ static void sysfs_notify(struct kobject *object, const char *directory, const ch
     struct binding *b = object->device->binding;
     assert(!spin_depth && !registry_depth && !raw_callback && !directory);
     int index = !strcmp(name, "mouse_connected") ? dev_attr_mouse_connected.index :
-                !strcmp(name, "mouse_identity") ? dev_attr_mouse_identity.index : dev_attr_mouse_reported_dpi.index;
-    assert(!strcmp(name, "mouse_connected") || !strcmp(name, "mouse_reported_dpi") || !strcmp(name, "mouse_identity"));
+                !strcmp(name, "mouse_identity") ? dev_attr_mouse_identity.index :
+                !strcmp(name, "mouse_dpi_observation") ? dev_attr_mouse_dpi_observation.index : dev_attr_mouse_reported_dpi.index;
+    assert(!strcmp(name, "mouse_connected") || !strcmp(name, "mouse_reported_dpi") || !strcmp(name, "mouse_identity") || !strcmp(name, "mouse_dpi_observation"));
     assert(b->present[index]);
     check_callback_data(b);
     pthread_mutex_lock(&b->barrier);
@@ -653,6 +656,14 @@ static void dock_attachment(void)
             dock_confirm(&control);
             assert(razer_raw_event(&source.hdev, NULL, dpi, sizeof(dpi)) == 0);
             assert(razer_attr_read_mouse_reported_dpi(&control.hdev.dev, NULL, buf) == 9 && !strcmp(buf, "800:1600\n"));
+            struct razer_dock_snapshot sample = dock_snapshot(&control);
+            char expected[128];
+            snprintf(expected, sizeof(expected), "1:%llu:%llu:1:00e8:%s:1:800:1600\n",
+                     (unsigned long long)sample.token.instance, (unsigned long long)sample.token.generation, sample.serial);
+            assert(razer_attr_read_mouse_dpi_observation(&control.hdev.dev, NULL, buf) == (ssize_t)strlen(expected));
+            assert(!strcmp(buf, expected));
+            assert(razer_raw_event(&source.hdev, NULL, dpi, sizeof(dpi)) == 0);
+            assert(dock_snapshot(&control).dpi_sequence == 2);
             run_work(&dock_for(&control)->work);
             assert(control.notify_calls >= 4 && !source.notify_calls);
             struct razer_dock_token old = dock_snapshot(&control).token;
@@ -916,7 +927,7 @@ class AccessoryProbeTest(unittest.TestCase):
                  'razer_accessory_remove_device_files', 'razer_setup_input', 'razer_input_configured',
                  'razer_input_mapping', 'razer_accessory_match', 'razer_raw_event',
                  'razer_accessory_probe', 'razer_accessory_disconnect', 'razer_accessory_cleanup',
-                 'razer_attr_read_mouse_connected', 'razer_attr_read_mouse_reported_dpi',
+                 'razer_attr_read_mouse_connected', 'razer_attr_read_mouse_reported_dpi', 'razer_attr_read_mouse_dpi_observation',
                  'razer_accessory_dock_notify', 'razer_accessory_resume']
         functions = {}
         for name in names:
