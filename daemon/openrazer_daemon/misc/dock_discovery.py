@@ -36,6 +36,7 @@ class _Entry:
     dirty: bool = False
     retired: bool = False
     watcher: object = None
+    dpi_watcher: object = None
     registration_worker: object = None
     version: str = ''
     resources: ConstructionResources = field(default_factory=ConstructionResources)
@@ -57,11 +58,17 @@ class DockDiscovery:
         self.settings_cohort = settings_cohort
         self.children = DockLifecycle(state, collection, self._child, control_factory=self._control,
                                       logger=self.logger, changed=self._change,
-                                      settings=None if settings_cohort is None else settings_cohort.store)
+                                      settings=None if settings_cohort is None else settings_cohort.store,
+                                      dpi_announcements=settings_cohort is not None)
 
     def _change(self, added, identity):
         if self._changed is not None:
             self._changed(added, identity)
+        if added and self.settings_cohort is not None and identity.route.parent_serial is not None:
+            entry = next((entry for entry in self._entries.values()
+                          if entry.identity is not None and entry.identity.route.device_id == identity.route.physical_id), None)
+            if entry is not None:
+                self._notify_dpi(entry)  # Bookkeeping-only admission after publication/handover.
 
     def _child(self, session, ready):
         with self.state.lock:
@@ -205,6 +212,18 @@ class DockDiscovery:
                 os.close(descriptor)
                 raise
             entry.resources.own(watcher.close)
+            if self.settings_cohort is not None:
+                try:
+                    dpi_descriptor = entry.registration.service.open_dock_notification('mouse_dpi_observation')
+                except FileNotFoundError:
+                    pass  # Older candidate: no passive DPI support, never use the unversioned file.
+                else:
+                    try:
+                        entry.dpi_watcher = DockNotifications(dpi_descriptor, lambda: self._notify_dpi(entry))
+                    except BaseException:
+                        os.close(dpi_descriptor)
+                        raise
+                    entry.resources.own(entry.dpi_watcher.close)
             with self.state.lock:
                 entry.watcher = watcher
                 if entry.retired or self._stopping or not entry.registration._current():
@@ -218,6 +237,15 @@ class DockDiscovery:
                 except BaseException:
                     self.state.workers.discard(watcher.thread)
                     raise
+                if entry.dpi_watcher is not None:
+                    dpi_watcher = entry.dpi_watcher
+                    dpi_watcher.thread = threading.Thread(target=lambda: self._watch_dpi(entry), name='razer-dock-dpi-notifications', daemon=True)
+                    self.state.workers.add(dpi_watcher.thread)
+                    try:
+                        dpi_watcher.thread.start()
+                    except BaseException:
+                        self.state.workers.discard(dpi_watcher.thread)
+                        raise
                 self._change(True, entry.identity)
                 return entry.identity
         except BaseException:
@@ -254,6 +282,21 @@ class DockDiscovery:
                 return entry.verifying
             return self._verify(entry)
 
+    def _notify_dpi(self, entry):
+        with self.state.lock:
+            if not self._current(entry) or entry.identity is None:
+                return None
+            return self.children.dpi_announcements.notify(entry.identity)
+
+    def _watch_dpi(self, entry):
+        try:
+            entry.dpi_watcher.run()
+        except Exception as error:
+            self.logger.debug('Dock passive DPI watcher stopped: %s', error)
+        finally:
+            with self.state.lock:
+                self.state.workers.discard(threading.current_thread())
+
     def _verify(self, entry):
         entry.dirty = False
         if len(self._verifications) >= MAX_DOCK_PARENTS:
@@ -262,7 +305,8 @@ class DockDiscovery:
 
         def done(completed):
             try:
-                completed.result()
+                if completed.result() is not None and self.settings_cohort is not None:
+                    self._notify_dpi(entry)  # Recovery can consume cached DPI without a second RF request.
             except Exception as error:
                 self.logger.debug('Dock verification unavailable: %s', error)
         future.add_done_callback(done)
@@ -272,6 +316,8 @@ class DockDiscovery:
         entry.retired, entry.dirty = True, False
         if entry.watcher is not None:
             entry.watcher.request_stop()
+        if entry.dpi_watcher is not None:
+            entry.dpi_watcher.request_stop()
         identity = entry.identity or entry.registration.identity
         if identity is not None and not self._stopping:
             entry.child_cleanup = self.children.detach(identity)
@@ -326,6 +372,7 @@ class DockDiscovery:
         with self.state.lock:
             if (threading.current_thread() in self._workers or threading.current_thread() in self.children._workers
                     or (self.settings_cohort is not None and self.settings_cohort._worker is threading.current_thread())
+                    or any(entry.dpi_watcher is not None and entry.dpi_watcher.thread is threading.current_thread() for entry in self._entries.values())
                     or any(entry.watcher is not None and entry.watcher.thread is threading.current_thread() for entry in self._entries.values())):
                 raise RuntimeError('Dock discovery cannot drain its own worker/callback')
             self.begin_close()

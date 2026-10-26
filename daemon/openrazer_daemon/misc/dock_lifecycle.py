@@ -43,6 +43,8 @@ class _Child:
     available: bool = False
     retired: bool = False
     setting_jobs: int = 0
+    dpi_sequence: int = 0
+    dpi_rebase: bool = False
     setting_workers: set = field(default_factory=set)
     jobs_drained: threading.Event = field(default_factory=_drained_event)
     _construction_resources: ConstructionResources = field(default_factory=ConstructionResources)
@@ -63,7 +65,7 @@ class _Parent:
 
 
 class DockLifecycle:
-    def __init__(self, state, collection, child_factory, *, control_factory=DockControl, logger=None, settings=None, changed=None):
+    def __init__(self, state, collection, child_factory, *, control_factory=DockControl, logger=None, settings=None, changed=None, dpi_announcements=False):
         self.state = state
         self.collection = collection
         self._child_factory = child_factory
@@ -74,6 +76,10 @@ class DockLifecycle:
         self._stopping = False
         self._settings = DockSettingsStore() if settings is None else settings
         self._changed = changed
+        self.dpi_announcements = None
+        if dpi_announcements:
+            from openrazer_daemon.misc.dock_dpi import DockDPIAnnouncements
+            self.dpi_announcements = DockDPIAnnouncements(self)
 
     def changed(self, added, identity):
         # Hook is bookkeeping-only, called under the shared lock. Consumers may
@@ -419,6 +425,10 @@ class DockLifecycle:
             self._capture_setting(identity)
             return self.settings.snapshot(identity, setting)
 
+    def _fence_dpi(self, entry, child, setting):
+        if self.dpi_announcements is not None and setting in (DockSetting.DPI, DockSetting.DPI_STAGES):
+            self.dpi_announcements.fence(entry, child)
+
     def _queue_setting(self, entry, child, action):
         # Shared lock held. Bound threads as well as RF traffic. A rejected new
         # write still retains requested intent, but requires an explicit retry.
@@ -478,6 +488,8 @@ class DockLifecycle:
             if self._owned(entry, child) is not identity:
                 return
             self.settings.invalidate(identity)
+            if self.dpi_announcements is not None and setting in (DockSetting.DPI, DockSetting.DPI_STAGES):
+                child.dpi_rebase = True  # An uncertain operation cannot authorize an older cached report after recovery.
             if isinstance(error, DockDisconnectedError):
                 self._retire_child(entry)
             else:
@@ -494,6 +506,7 @@ class DockLifecycle:
         except OSError as error:
             self._setting_error(entry, child, identity, setting, error)
             raise
+        self._fence_dpi(entry, child, setting)
         with self.state.lock:
             self._check_setting(entry, child, identity)
             self.settings.observe(identity, setting, values)
@@ -509,6 +522,7 @@ class DockLifecycle:
         except OSError as error:
             self._setting_error(entry, child, identity, intent.setting, error, writing=True)
             raise
+        self._fence_dpi(entry, child, intent.setting)
         with self.state.lock:
             try:
                 self._check_setting(entry, child, identity, intent)

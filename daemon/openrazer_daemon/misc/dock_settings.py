@@ -48,6 +48,7 @@ class _Observation:
     values: object
     status: str
     applied: object = None
+    announced: bool = False
 
 
 def _serial(serial):
@@ -108,7 +109,7 @@ class DockSettingsStore:
         with self._lock:
             self._observations[(identity.serial, setting)] = _Observation(identity, None, 'unconfirmed')
 
-    def observe(self, identity, setting, values):
+    def observe(self, identity, setting, values, *, announced=False):
         validate_values(setting, values)
         if setting is DockSetting.LIGHTING:
             raise ValueError('Lighting has no validated observation getter')
@@ -119,7 +120,14 @@ class DockSettingsStore:
             if (old is not None and old.identity is identity and old.status == 'confirmed'
                     and old.values == values and old.applied is intent):
                 return
-            self._observations[key] = _Observation(identity, values, 'observed')
+            self._observations[key] = _Observation(identity, values, 'observed', announced=announced)
+
+    def forget_announced_dpi(self, identity):
+        with self._lock:
+            key = (identity.serial, DockSetting.DPI)
+            old = self._observations.get(key)
+            if old is not None and old.identity is identity and old.announced:
+                del self._observations[key]
 
     def confirm(self, identity, intent):
         with self._lock:

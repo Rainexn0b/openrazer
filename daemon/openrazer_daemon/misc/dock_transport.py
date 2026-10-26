@@ -141,6 +141,20 @@ def parse_response(data, setting=None):
         raise _protocol() from err
 
 
+def parse_dpi_observation(data):
+    """One atomic passive identity/sequence/vector; never use the legacy cache."""
+    if type(data) is not bytes or not 1 <= len(data) < _MAX_TEXT or not data.endswith(b'\n'):
+        raise _protocol()
+    parts = data[:-1].split(b':')
+    if len(parts) != 9 or not re.fullmatch(rb'[1-9][0-9]{0,19}', parts[6], re.ASCII):
+        raise _protocol()
+    sequence = int(parts[6])
+    if sequence > _U64_MAX:
+        raise _protocol()
+    target, values = parse_response(b':'.join(parts[:6] + parts[7:]) + b'\n', DockSetting.DPI)
+    return target, sequence, values
+
+
 class _Sysfs:
     def __init__(self, path, serial, *, directory=None):
         self.path = Path(path)
@@ -307,6 +321,17 @@ class DockMouseSession:
             self.control._up(self.check)
         # Non-lighting readback is enforced by the kernel write handler. Do not
         # add a second userspace query/rewrite. Lighting confirms ACKs only.
+
+    def dpi_observation(self):
+        """Cached-only read, with the same exact parent/child and pinned directory."""
+        self.check()
+        with self.control._gate:
+            self.control._up(self.check)
+            target, sequence, values = parse_dpi_observation(self.control._read('mouse_dpi_observation', self.check))
+            if target != self.target:
+                raise _stale()
+            self.control._up(self.check)
+            return sequence, values
 
     def retire(self):
         self._retired.set()

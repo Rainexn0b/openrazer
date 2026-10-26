@@ -158,12 +158,14 @@ class CandidateMouseDockPro(RazerMouseDockPro):
                 io.close()
             raise
 
-    def open_dock_notification(self):
+    def open_dock_notification(self, name='mouse_connected'):
         """Worker-only passive attribute FD, independently owned by the watcher."""
+        if name not in ('mouse_connected', 'mouse_dpi_observation'):
+            raise ValueError('Unsupported passive dock notification')
         descriptor = None
         try:
             with self._dock_call():
-                descriptor = os.open('mouse_connected', os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=self._dock_directory)
+                descriptor = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=self._dock_directory)
             return descriptor
         except BaseException:
             if descriptor is not None:
