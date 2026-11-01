@@ -2616,6 +2616,57 @@ action, pairing/scan, implementation push or baseline promotion occurred. Compat
 remain `26b0eeb5`; unrelated checkout work and package pins/manifests are untouched.
 Announce a controlled hardware checkpoint before requesting any connected-device action.
 
+## Installed Fix3 Compatibility Review (2026-11-01)
+
+Local combination preparation found the actual installed cohort is
+`3.12.1.pr2904.fix3-1`, source
+`571c9ae3544e411dcdc9bab6a2780b1c66e4f5b3`, not the historical fix2 inventory
+above. Its driver has no delta from compat-v1, but its daemon additionally rejects
+untrustworthy Naga serials before mode writes/resources and prevents duplicate
+collection ownership. The immutable compat-v1 tag and package pins remain unchanged.
+
+A fake-file probe through the actual daemon `_construct_device` and registry
+Naga classes reproduced a missing part of that policy at dock-dev `617c686`:
+generated `UNKNOWN_*` wired serials and overlong wired/wireless serials reached a
+mocked mode-write tripwire. No host bus or hardware was used. The refactored
+`DeviceLifecycle` already protects duplicate collection, in-flight and quarantined
+owners; blindly importing the old collection callback would lose that ownership
+model.
+
+The narrow correction composes `misc/serial_identity.py` with owned
+`construct_device`'s existing early serial reservation. For `1532:00E7/00E8`, only
+1-22 uppercase ASCII alphanumeric characters proceed. Invalid identities raise
+retryable `DeviceNotReadyError(EAGAIN)` without embedding the serial in the error,
+before reserving a claim, writing mode, starting resources or registering D-Bus.
+The existing epoch/duplicate/quarantine transaction is unchanged. Epoch-free owned
+construction also validates; other profiles retain their exact reservation
+callback and generated-serial behavior. Candidate pinned-serial checks remain
+stricter and are not replaced.
+
+Sixteen additive unit/construction tests cover the fix3 predicate, both real
+registry classes, generated/overlong/Unicode/empty identities, both duplicate
+route orders, in-flight claims, distinct serials, hotplug correction/retry,
+retired retry fencing, firmware-requested configuration and non-Naga preservation.
+Mode, resources, method publication and restore boundaries are fake. An initial
+test-harness mock/signature incompatibility with dynamic D-Bus method copying was
+corrected by mocking method registration at that boundary; those draft failures
+are retained separately, not treated as acceptance.
+
+Validation: `/usr/bin/python3 scripts/ci/test-isolated.py` passes **558 tests**,
+zero skips, including real daemon/native-client integrations on activation-free
+private buses. The same four pre-fix probe cases now return `EAGAIN`, zero mode
+or background factory calls and no serial claims. Full repository autopep8,
+strict client/create-fake-device Mypy and whitespace checks pass. Later local
+receipts bind additional quality/repeat checks to the final committed source.
+Evidence is retained in Naga Control's Git-private
+`opencode-validations/naga-v3-pro-dock-8k/2026-11-01/local-combination/` directory.
+
+This restores a concrete installed-baseline safety property, not physical dock
+acceptance. Local source testing precedes release packaging/publication and
+usage/default-pin changes by the owner's direction. Working services/modules,
+configuration, pairing, handover defaults and packages are untouched. Explicit
+daemon embedding/startup review and an attended hardware checkpoint remain gates.
+
 ## Outstanding Gates
 
 Default candidate activation,

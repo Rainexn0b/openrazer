@@ -9,6 +9,8 @@ import threading
 from dataclasses import dataclass, field
 from itertools import count
 
+from openrazer_daemon.misc.serial_identity import guard_serial_reservation
+
 
 _SERIAL_COUNTER_LOCK = threading.Lock()
 
@@ -158,7 +160,7 @@ def construct_device(device_class, *, epoch=None, reserve_serial=None, quarantin
     device._construction_resources = ConstructionResources()
     device._defer_dbus_registration = True
     device._construction_guard = epoch.check if epoch is not None else None
-    device._reserve_serial = reserve_serial
+    device._reserve_serial = guard_serial_reservation(device_class, reserve_serial)
     try:
         if epoch is not None:
             epoch.check()
