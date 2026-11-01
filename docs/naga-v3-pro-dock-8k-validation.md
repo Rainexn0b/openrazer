@@ -2667,6 +2667,74 @@ usage/default-pin changes by the owner's direction. Working services/modules,
 configuration, pairing, handover defaults and packages are untouched. Explicit
 daemon embedding/startup review and an attended hardware checkpoint remain gates.
 
+## Explicit Local Settings Launcher Software Gate (2026-11-01)
+
+Implemented the [settings-only local launcher](naga-v3-pro-local-launcher.md) on
+the existing dock-dev branch after the installed-fix3 preservation checkpoint
+`2364a99203835d419e8d0168b6dde64d53295514`. It is a separate source module, never
+the ordinary daemon CLI, a default service/activation entry or a package change.
+The existing managed dock parent/settings child and requested-only cohort remain
+the hardware/state owners. Direct profiles, receiver enrollment, pairing/scans,
+handover/return and remapping are deliberately not selected by this composition.
+
+The new owner reserves ordinary `org.razer` with `DO_NOT_QUEUE` before entering
+hardware-owning initialization, refuses shared/incumbent ownership and retains
+partial acquisitions. Its opt-in publication hook is default-inert and owns
+root/parent/child exports without per-service `BusName` destructor leases. Startup
+uses explicit private disabled-feature configuration and a separately selected
+intent file, with no legacy load/reset/migration/automatic restore. The bounded
+owned HID watcher and all existing managed work drain before root unpublication,
+name/bus release and native signal restoration. Legacy eager construction and
+quit/resume/close-time device sampling are never invoked.
+
+The first fake checks exposed two real boundaries that were corrected before
+acceptance: an unstarted/failed intent load has no manager/live request to flush,
+so cleanup closes only that partial cohort; native dbus-python defaults also
+allowed libdbus to exit(1) at disconnection, bypassing post-loop proof, so the
+owned fresh connection explicitly disables that exit behavior. Additional tests
+cover native worker start that raises after acceptance: uncertainty cannot make
+the dispatcher block in join, drop late ownership or return clean success.
+
+Final local software receipts (Naga Control's Git-private
+`opencode-validations/naga-v3-pro-dock-8k/2026-11-01/local-daemon/`):
+
+- `full-v2.json`: **624 tests pass, zero skips**, through
+  `/usr/bin/python3 scripts/ci/test-isolated.py`; includes all prior producer
+  suites and twelve actual native runner/client/signal/private-broker scenarios.
+- `repeat-v2.json`: **five repeats of all 66 focused tests**, each passing.
+- `quality-v2.json`: full project autopep8/C formatting, strict client/fake-device
+  Mypy (15 files), errors-only Pylint with isolated retained Astroid 4.0.4, bytecode
+  and whitespace pass. All 20 changed/new Python files are at most 400 physical
+  lines. The first lint draft's nested test-factory inference issue was corrected
+  with explicit typed fixture ownership; no rule was suppressed.
+- `guard-probes.json`: four isolated counterfactuals remove nonqueue admission,
+  native exit protection, cleanup-before-bus-release or retained quarantine. Each
+  is rejected by a direct assertion, with no collection/runtime error, real bus
+  or signal mutation. Product files are not edited by these probes.
+
+Every final gate binds the same source inventory, verified unchanged before and
+after. No accepted run has a traceback, callback/thread exception, unobserved
+future/task or runtime warning. Earlier draft failures are retained separately,
+not waived. Only this final receipt text changes after the frozen gates.
+
+Actual native tests use activation-free private brokers and temporary fake driver
+files. SIGINT/SIGTERM/SIGHUP target only Popen-owned children. Checks include idle
+dispatch, stop during initialization, blocked cleanup with repeated signals,
+failed-cleanup quarantine, incumbent preservation without queueing, broker loss,
+native settings writes, pending intent after restart, explicit restore and old
+client fencing. Clean children have joined resources, restored native handlers,
+zero native BusName objects and no cleanup-time queries. Synthetic failed children
+are killed only for test disposal, never as a production cleanup certificate.
+
+Naga source, its exact candidate dependency payload and previous installed-source
+suite (5,831 passed, 24 skipped, five hardware deselected) are unchanged. No new
+Naga full-suite run or physical pass is claimed here. Existing services, loaded
+modules, working application/configuration and rollback snapshots remain intact.
+Checkpointing/refreshed side-by-side sources do not authorize a live switch.
+Packaging, publication, usage/default-pin updates and dock remapping remain
+deferred. Announce and obtain readiness for a separate attended hardware checkpoint
+before stopping services, loading modules or requesting any connected-device action.
+
 ## Outstanding Gates
 
 Default candidate activation,

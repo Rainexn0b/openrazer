@@ -277,7 +277,7 @@ class CandidateDockRegistration:
             self.service = construct_device(
                 CandidateMouseDockPro, epoch=self.epoch, dock_state=self.state, dock_epoch=self.epoch,
                 reserve_serial=lambda serial: self.state.reserve_serial(self.epoch, serial, self.collection),
-                quarantine=self._retain_raw, **kwargs)
+                quarantine=self._retain_raw, publication=getattr(self.state, 'candidate_publication', None), **kwargs)
             self._resources.own(self._close_resources)
             self._resources.own(self.service._unpublish_dbus)
             self._resources.own(self.service._dock_operations.drain)

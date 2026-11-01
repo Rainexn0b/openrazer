@@ -149,7 +149,7 @@ def own_cleanup(device, callback):
         resources.own(callback)
 
 
-def construct_device(device_class, *, epoch=None, reserve_serial=None, quarantine=None, **kwargs):
+def construct_device(device_class, *, epoch=None, reserve_serial=None, quarantine=None, publication=None, **kwargs):
     # Keep callable factories useful for tests. Physical registry entries are
     # RazerDevice classes with standard allocation (no custom __new__).
     from openrazer_daemon.hardware.device_base import RazerDevice
@@ -159,6 +159,7 @@ def construct_device(device_class, *, epoch=None, reserve_serial=None, quarantin
     device._is_closed = True
     device._construction_resources = ConstructionResources()
     device._defer_dbus_registration = True
+    device._candidate_publication = publication
     device._construction_guard = epoch.check if epoch is not None else None
     device._reserve_serial = guard_serial_reservation(device_class, reserve_serial)
     try:

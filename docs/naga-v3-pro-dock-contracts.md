@@ -952,6 +952,23 @@ hardware acceptance. Separate opt-in settings/cohort persistence and identity-bo
 announced DPI are described above. There is no automatic handover,
 mouse settings restore, input grab, remapping, pairing, scan or package promotion.
 
+## Explicit Local Settings-Only Launcher
+
+The source-only `openrazer_daemon.local_dock_runner` is an explicit, separate
+local-testing composition, not an ordinary CLI/config/package opt-in. It selects
+only the managed dock parent/settings child, with early nonqueued `org.razer`
+admission, isolated disabled-startup configuration, requested-only cohort loading,
+owned HID monitoring and query-free joined cleanup. It neither enrolls a direct
+receiver nor starts remapping or a handover. The normal daemon/physical profiles
+retain their existing startup and publication paths.
+
+The optional publication hook is internal lifetime ownership, not a public wire
+API or automatic activation. Resource failure retains the process/native lease
+owners in quarantine; the launcher cannot certify failed cleanup by disconnecting
+or replaying work. See the [local launcher contract](naga-v3-pro-local-launcher.md).
+Fake/private-bus acceptance is recorded separately; an attended live test remains
+mandatory before physical acceptance or normal usage/package changes.
+
 ## Adoption And Scope Boundaries
 
 These contracts select the design needed to start local work; they do not

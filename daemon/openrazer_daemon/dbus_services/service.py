@@ -56,6 +56,9 @@ class DBusService(dbus.service.Object):
             self._publish_dbus()
 
     def _publish_dbus(self):
+        publication = getattr(self, '_candidate_publication', None)
+        if publication is not None:
+            return publication.publish(self, self._pending_object_path)
         if self._locations:
             return
         bus = dbus.SessionBus()
@@ -66,6 +69,9 @@ class DBusService(dbus.service.Object):
         self.add_to_connection(bus, self._pending_object_path)
 
     def _unpublish_dbus(self):
+        publication = getattr(self, '_candidate_publication', None)
+        if publication is not None:
+            return publication.unpublish(self)
         if getattr(self, '_locations', None):
             self.remove_from_connection()
 
