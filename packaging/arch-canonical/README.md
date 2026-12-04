@@ -1,7 +1,11 @@
 # Canonical Arch Packages
 
 These local test packages build the driver, daemon, and Python client from the
-same full commit on `test-pr-2904-edualb`. No working-tree overlays are used.
+same full commit on `naga-v3-pro-compat`. No working-tree overlays are used.
+The compatibility v1 source baseline is tagged `naga-v3-pro-compat-v1` at
+`26b0eeb5ed70d638fa3528851adcd5e58369a7f5`, packaged as `3.12.1.pr2904.fix2-1`.
+See [branch and tag tracking](../../docs/naga-v3-pro-branches.md) for the renamed
+compatibility and legacy branches. The tag does not replace the full SHA build pin.
 
 Commit and push the intended source revision to the fork before building. From
 this directory, with a clean canonical checkout:

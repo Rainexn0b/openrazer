@@ -2,14 +2,16 @@
 
 This document records the earlier restoration round on the now-redundant local
 branch. Its unique fixes and regression coverage have been consolidated onto
-the canonical `test-pr-2904-edualb` working tree; the source-state descriptions
-below are historical, not instructions to resume work on `pr-2904-merge-ready`.
+the canonical `naga-v3-pro-compat` working tree (formerly `test-pr-2904-edualb`);
+the source-state descriptions below are historical, not instructions to resume
+work on `pr-2904-merge-ready`. Current branch names and the v1 source tag are
+recorded in [branch and tag tracking](naga-v3-pro-branches.md).
 
 ## Canonical Consolidation
 
-The sole local branch and checkout are now `test-pr-2904-edualb` in
-`/home/cyril/Projects/openrazer`. The branch tracks
-`fork/test-pr-2904-edualb`; at consolidation its committed head was `5466ee9d`. The new
+At consolidation, the sole local branch and checkout were `test-pr-2904-edualb`
+in `/home/cyril/Projects/openrazer`. The branch tracked
+`fork/test-pr-2904-edualb`; its committed head was `5466ee9d`. The new
 keyboard-probe and activity-lifetime fixes, four regression modules, and small
 documentation/README cleanups were applied locally and initially left uncommitted.
 Existing readiness/recovery, Viper SE, F18, and scroll v1/v2 support are retained.

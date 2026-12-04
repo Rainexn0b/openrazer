@@ -1,0 +1,352 @@
+# Naga V3 Pro Dock And 8 kHz Implementation Plan
+
+Date: 2026-10-20.
+Status: planned; no implementation, installation, or promotion is authorized by
+this document alone. All phase gates below are initially pending.
+
+## 1. Authority, Scope, And Promotion Policy
+
+`naga-v3-pro-compat` is the gold-standard source baseline. Develop improvements
+on top of it; do not replace its files or history with another fork's versions.
+
+| Reference | Immutable revision | Role |
+| --- | --- | --- |
+| `naga-v3-pro-compat-v1` | `26b0eeb5ed70d638fa3528851adcd5e58369a7f5` | Authoritative baseline and rollback source |
+| Swivelgames dock/Naga branch | `8b1b4099c5c2e5b1264001daa56f50c90c1bb154` | Reference implementation, not an upgrade base |
+
+The reference combines Naga PR #2904, dock PR #2817, and 8 kHz PR #2937. It is
+53 commits ahead of upstream, including 22 Naga commits and 31 dock-related
+commits. Its extra functionality does not supersede our lifecycle/safety fixes.
+
+Rules:
+
+- Implement and validate locally first, on a separate local integration branch
+  rooted at the baseline; suggested name: `naga-v3-pro-compat-dock-dev`.
+- Preserve existing modified/untracked files. Use a separate worktree or an
+  explicitly reviewed local commit rather than silently stashing/discarding work.
+- Local commits are useful for reproducible validation. Do not push, move remote
+  branches, publish assets/releases, or change existing baseline tags during development.
+- Keep `naga-v3-pro-compat-v1`, `naga-v3-pro-legacy`, and the remote consumer pin
+  unchanged until a separately approved promotion. Never retag v1.
+- Attribute reference-derived changes to their authors and retain license notices.
+  Record source commit, selected behavior, adaptations, and validation per change.
+- Gold-standard means authoritative source and regression behavior, not a claim
+  that every hardware scenario has passed. Previously unverified exact-pin
+  idle/wake and mode-switch gates remain open until actually tested.
+
+Target: Naga V3 Pro through Mouse Dock Pro `1532:00A4`, including validated
+2/4/8 kHz polling. Preserve wired `00E7` and original receiver `00E8` behavior,
+as well as existing dock lighting/accessory behavior. Other new mouse models,
+Bluetooth, firmware flashing, and unrelated feature expansion are out of scope.
+Initial dock bring-up uses an already-paired Naga; pairing UI is not a prerequisite.
+
+## 2. Non-Regression Contract
+
+The following compat behavior and its tests must survive every phase:
+
+- Nonblocking, cancellable wireless discovery; independent discovery of other
+  devices and continued retries after initial readiness exhaustion.
+- Serial/readiness validation before registration and background resource ownership.
+- Verified, rate-limited driver-mode recovery during activity; explicit firmware
+  requests cannot be overwritten by stale recovery work.
+- Shutdown that releases resources despite unavailable devices, failed reads,
+  failed mode writes, or partially started monitors.
+- Mouse activity lifetime protection across sibling interfaces and disconnect;
+  balanced sysfs removal and safe keyboard probe failure/unwind behavior.
+- 50,000-DPI support, stage behavior, all three Naga scroll modes, Smart Reel,
+  lighting, and existing public API behavior on wired/receiver transports.
+- No broader polling-rate advertisement on wired/original receiver profiles
+  merely because the dock supports additional rates.
+
+For Naga Control, retain USB-ancestor identity checks, proxy-before-grab ordering,
+frame ordering, held-output cleanup, profile key-down resolution, and the
+nonblocking evdev path. OpenRazer remains the only hardware-command backend;
+neither GUI nor service may run as root.
+
+## 3. Architecture And Consolidation Work
+
+Refactor the responsibilities exposed by this integration, not the entire project.
+Keep behavior-preserving refactors separate from behavior-changing commits.
+
+| Boundary | Intended ownership and consolidation |
+| --- | --- |
+| Protocol | Reuse common command builders and bounded response decoders instead of duplicating mouse protocol logic in the accessory driver. Bound by both actual response length and fixed storage; reject malformed/unsupported values. |
+| Physical dock | Accessory-owned relay, interface-shared state, pairing coordination, notifications, and balanced probe/remove ownership. Initialize private state before publishing sysfs. |
+| Logical mouse | Naga capability profile plus dock route; reuse supported Naga capabilities without inheriting the physical receiver's idle monitor. Keep dock LEDs separate from mouse LEDs. |
+| Identity | Distinguish physical dock PID/identity, paired mouse PID/serial, slot, route, and lifecycle generation. Expose a machine-readable parent/child relationship; never identify a Naga by display name or dock PID alone. |
+| Lifecycle | Integrate dock discovery into the compat readiness/ownership model. Do not add a second unbounded monitor or duplicate registration/removal paths. |
+| Desired versus observed state | Keep requested DPI/polling/persistence separate from verified hardware state. Failed writes and unavailable reads must not become successful saved observations. |
+| Application | Add an explicit dock transport and capabilities to the existing backend, topology, and readiness contracts; do not scatter PID exceptions or fake driver-mode success across UI/service code. |
+
+Extract new dock logic into cohesive helpers/modules rather than growing
+`daemon.py`, `hardware/mouse.py`, or the accessory driver with unrelated state
+machines. Preserve existing imports/API entry points where practical. Hardware
+class autodiscovery currently scans module contents: helper imports, abstract
+profiles, and logical children must not accidentally register as physical devices
+or produce duplicate generated fixtures. Add registry/discovery tests.
+
+Reuse proven compat primitives where semantics match. Physical receiver and dock
+readiness/mode semantics differ; consolidation must not erase those differences.
+Do not hold a collection/global lock across sleeps, USB transactions, or worker
+joins. Own, cancel, and join every new worker/notification source on teardown;
+late work must be fenced by identity/generation before any hardware mutation.
+
+## 4. Implementation Phases
+
+### Phase 0: Freeze Evidence And Agree Contracts
+
+- [ ] Record baseline/reference SHAs, existing source changes, package versions,
+  source stamps, loaded-module versions, tools, and kernel/header availability.
+- [ ] Re-run the baseline focused suite and broader daemon/client suites in
+  isolated fake environments. Record failures before changing code.
+- [ ] Preserve the known baseline effect-sync failure
+  `test_notify_run_effect_edge_case_3` as a reproduction, not a permanent waiver.
+- [ ] Establish a local integration branch/worktree without moving remote refs.
+- [ ] Define the support matrix: existing supported direct combinations plus
+  dock 12/6/2-button plates. Missing required evidence is blocked, not passed;
+  any narrower release scope must be explicitly agreed and documented.
+- [ ] Agree the parent/child identity API, supported-poll-rates contract, and
+  transport-specific mode/remapping-readiness semantics before implementing callers.
+
+**Exit:** a reproducible baseline report and explicit invariants/support scope.
+
+### Phase 1: Independent Safety And Correctness Improvements
+
+- [ ] Port DPI-stage count/buffer bounds protection, preserving validation of
+  the response's actual payload length; test malformed, oversized, and truncated reports.
+- [ ] Correct effect-sync pulsate/random-ripple dispatch with isolated regression tests.
+- [ ] Review active-stage DPI persistence updates and test restart/profile behavior
+  before adopting them; never persist a rejected write as applied.
+- [ ] Adopt fake-driver reset improvements only with deterministic tests proving
+  reset works under its read-only directory layout and clears stale bytes.
+
+Reference starting points: `68ea99b3` (DPI bounds), `2e3cec1b` (effect/test fixes),
+and the final reference tree's DPI-stage persistence logic. These are behavior
+references, not instructions to cherry-pick dependent commits blindly.
+
+**Exit:** each change has its own regression and all baseline safety tests pass;
+the reproduced effect-sync error is fixed rather than excluded.
+
+### Phase 2: Behavior-Preserving Ownership Refactors
+
+- [ ] Extract/test protocol parsing and logical transport boundaries identified
+  in section 3, without changing existing transport behavior.
+- [ ] Consolidate registration/removal, partial-construction rollback, and
+  cancellation ownership around the existing compat lifecycle.
+- [ ] Introduce explicit identity/generation records and deterministic capability
+  registration; test helper/abstract-class exclusion and physical/child separation.
+- [ ] Design driver failure-injection harness coverage for accessory sysfs
+  publication, partial attribute creation, parse/start failure, and teardown.
+  Land new behavioral regressions together with their Phase 3 fixes rather than
+  leaving a supposedly behavior-preserving refactor with failing tests.
+
+**Exit:** direct-device behavior, APIs, generated metadata, and focused tests
+remain unchanged except for intentional Phase 1 fixes. Refactors are separately reviewable.
+
+### Phase 3: Safe Dock Kernel Transport
+
+- [ ] Add dock mouse-command relay with validated command/response matching,
+  explicit busy/unsupported/timeout results, and appropriate RF command timing.
+- [ ] Implement reference-counted interface-shared link/DPI/paired-identity state,
+  bounded report decoding, and userspace notifications outside interrupt context.
+- [ ] Publish initialized state before sysfs; return actual probe errors and
+  unwind attributes, HID ownership, queued work, and references on every failure.
+  Do not copy the reference probe's free-and-return-zero failure path.
+- [ ] Separate physical dock controls from mouse relay controls. Preserve dock
+  lighting and default input forwarding; verify interface ownership/capabilities.
+- [ ] Implement the Naga V3 scroll protocol v2, Smart Reel payload, 50,000-DPI handling,
+  and the applicable logo/wheel/thumb-grid relay commands for the V3 mouse.
+- [ ] Add live-slot polling configuration and verified reads, with plain-command
+  fallback only when explicitly unsupported. Never silently replace a requested
+  unsupported/malformed rate with a default such as 500 Hz.
+- [ ] Preserve all direct receiver activity/sysfs lifetime fixes. Extend C harnesses
+  for malformed reports, interface detach order, work cancellation, and probe unwind.
+
+**Exit:** sanitized C harnesses and strict builds pass for all four modules on
+both intended GCC/Clang kernel configurations; no modules have been loaded yet.
+
+### Phase 4: Dock Daemon And Python Client
+
+- [ ] Register a docked Naga only after stable, recognized slot-1 PID `00E8`
+  and a valid mouse serial; unknown/offline/empty slots must not become children.
+  Other slots remain inventory-only until their routing is characterized.
+- [ ] Export explicit dock/child identity metadata and transport capabilities,
+  preserving existing `getVidPid` semantics rather than disguising the dock as USB `00E8`.
+- [ ] Fence identity changes and serialize exact-serial receiver handover. Do not
+  remove another mouse, create duplicate D-Bus objects, or register stale children.
+- [ ] Treat temporary I/O failures as unknown, not confirmed disconnection;
+  propagate that distinction through kernel and daemon rather than masking errors as zero.
+- [ ] Preserve requested settings through unavailable restores; update observed
+  polling from hardware and confirm writes before saving success. Handle DPI reports
+  without unnecessary RF traffic or overwriting explicitly pending application intent.
+- [ ] Keep the dock's mode independent. A child's unsupported/no-op mode write
+  must not masquerade as verified Naga software mode. Define an explicit capability/result.
+- [ ] If pairing is included, use asynchronous scan/result/explicit-pair steps.
+  Do not adopt the blocking `pairAnyNearbyMouse` convenience method. Scanning
+  must be explicit, warn of input interruption, and never start automatically.
+
+**Exit:** isolated fake D-Bus/client tests prove discovery, replacement,
+handover, mode semantics, failed writes, persistence, and clean shutdown.
+
+### Phase 5: Naga Control Settings And Polling
+
+Work in the separate Naga Control repository on a local candidate branch.
+Follow its `AGENTS.md` and handoff documents. Update its explicit transport
+scope/architecture contract to include a verified docked Naga, not arbitrary dock mice.
+
+- [ ] Extend topology/domain/IPC and backend selection for a distinct dock transport.
+  Correlate physical `00A4` ancestry with a live paired Naga PID/serial and the
+  correct OpenRazer child. Reject unknown mice, stale identities, and ambiguous docks.
+- [ ] Keep hardware settings access independent from permission to grab/remap input;
+  allow initial settings-only validation without weakening remapping gates.
+- [ ] Replace hard-coded polling choices in profile/TOML validation and GUI with
+  supported values plus runtime transport capability checks. Support older saved
+  configurations; an unsupported desired rate must be visibly pending/rejected,
+  never silently clamped or applied to a different transport.
+- [ ] Handle dock/receiver/cable transitions as generation changes that fence
+  stale operations. Preserve profile intent and fail open on identity uncertainty.
+- [ ] Display dock transport, requested versus observed polling, and unsupported
+  mode controls accurately; do not report readiness solely because discovery succeeded.
+
+**Exit:** fake discovery, backend, configuration/migration, IPC, and GUI tests
+pass; wired/receiver remain unchanged. Dock input grabs are still disabled.
+
+### Phase 6: Dock Input And Remapping
+
+- [ ] Capture all dock event interfaces read-only, with no grabs and one active
+  mouse transport. Record sanitized interface/scan signatures for every target plate.
+- [ ] Verify DPI controls, F17/held modifier behavior, top buttons, tilt, side
+  buttons, pointer/buttons, and high-resolution wheel; do not assume direct-receiver signatures.
+- [ ] If dock reports need Naga-specific translations, implement them inside
+  OpenRazer's driver using captured evidence. Do not add raw HID commands to Naga Control.
+- [ ] Extend identity revalidation, signature tables, permissions, and source
+  discovery narrowly. A dock permission rule must not become permission to grab
+  another paired mouse; revalidate pairing identity across open/grab and handover.
+- [ ] Define and prove real dock remapping readiness without forcing the dock
+  into the direct mouse's `3:0` mode or simply disabling the existing safety gate.
+- [ ] Exercise proxy-before-grab, passthrough, held-output release, profile
+  key-down resolution, overflow, reconnect, handover, and shutdown with fakes first.
+
+**Exit:** each supported dock plate has capture-backed mappings and safe
+fake-tested forwarding. Physical remapping validation remains an explicit next gate.
+
+### Phase 7: Local Reproducible Packages And Full Validation
+
+- [ ] Select complete committed candidate SHAs for both repositories. Preserve
+  source manifests, test output, package logs, hashes, `.BUILDINFO`, and source stamps.
+- [ ] Add a local-only immutable-source build path: a local Git mirror pinned
+  to the full commit SHA is preferred. The current recipe requires a pushed
+  GitHub commit; do not push just to satisfy that recipe. Keep public builds
+  pinned to the authorized fork, and forbid mutable working-tree file overlays.
+- [ ] Build all three matching driver/daemon/client packages with a distinct
+  candidate version. Review shared build/test manifest consolidation, retaining
+  downstream compiler, Python-minor, provenance, and fixed-cohort security guards.
+- [ ] Extend the current 55-test focused manifest deliberately for new regressions;
+  do not simply remove exact-count/no-skip checks. Validate both recipe consumers.
+- [ ] Test candidate-only Naga Control pins/installer guards locally against
+  valid, mixed, stale, malformed, and tampered package cohorts. Do not change the
+  published baseline or use a stale installer guard to approve a new source cohort.
+- [ ] Finish all software gates in section 5 before installing anything.
+- [ ] Coordinate hardware testing with the user, preserve all three rollback
+  archives and app/config backups, close clients, and stop other remappers.
+  Use a visible package-manager transaction; never a root GUI or raw `make install`.
+- [ ] Verify actual installed source stamps and loaded module versions after
+  coordinated activation. Reboot is the conservative option; no unattended live unload/reload.
+- [ ] Complete the physical acceptance matrix below on the exact packaged candidate.
+  Any candidate change invalidates affected results and requires appropriate retesting.
+
+**Exit:** a complete local candidate acceptance record, or an explicit blocked/failure report.
+
+### Phase 8: Review And Separately Approved Promotion
+
+- [ ] Review the final delta against v1, attribution, architectural decisions,
+  test evidence, supported combinations, known limits, and rollback procedure.
+- [ ] Require explicit approval before pushing the candidate, advancing remote
+  compat, publishing packages, or adopting the downstream candidate pin.
+- [ ] Only after approval, promote the exact validated source/package cohort and
+  coordinate Naga Control's full SHA, version, installer guards, and release metadata.
+- [ ] Create a new immutable namespaced baseline tag, provisionally
+  `naga-v3-pro-compat-v2`, only for the approved revision. Existing v1 remains unchanged.
+  Do not silently rebuild or replace validated artifacts under the same version.
+
+**Exit:** an explicitly approved upgrade, not merely a locally passing feature branch.
+
+## 5. Validation And Evidence Requirements
+
+### Software Gates
+
+- Re-run all existing focused compat regressions with no missing tests or skips;
+  retain source-derived keyboard/activity harnesses with both compilers and
+  AddressSanitizer/UndefinedBehaviorSanitizer where applicable. Add accessory
+  lifetime/protocol harnesses; fake mutexes are not proof of real IRQ safety.
+- Run complete daemon/client suites, new dock tests, and negative identity/mode
+  tests. D-Bus tests must use a private bus, fake sysfs, and isolated HOME/XDG
+  directories; they must never attach to the user's live daemon or udev stream.
+- Build all four kernel modules with `KCFLAGS='-Wall -Werror'` against both
+  supported kernel/header toolchain configurations, including Clang/LLVM where required.
+- Run project C/Python formatting, supported typing/lint checks, PID checks,
+  Python compilation, whitespace checks, and generated metadata/fixture checks.
+  Run destructive fixture generators and index-mutating CI scripts only in
+  disposable validation snapshots, not in a checkout containing user changes.
+- Run Naga Control's `ruff check .`, `ruff format --check .`, `pyright`, and
+  full default hardware-free `pytest` suite. Keep Qt outside hardware/domain
+  layers, Python files within its 400-line limit, and its event path nonblocking.
+- Validate package source coherence, exact dependencies, Python-minor bounds,
+  checksums, source stamps, installer failures, and rollback as a complete cohort.
+
+There are no permanent waivers for new failures, sanitizer findings, or silently
+skipped required coverage. Record unrelated environment failures separately;
+missing tools/headers/hardware block the affected gate, not turn it green.
+
+### Physical Acceptance Matrix
+
+Use a backup keyboard and interactive prompts. Never automate wireless sleep or
+pairing unattended. Avoid simultaneous cable/receiver/dock routes to the same
+mouse except an explicitly coordinated handover case. Record firmware, kernel,
+toolchain, USB topology with identifiers redacted, source SHAs, and active package stamps.
+
+| Area | Required acceptance evidence |
+| --- | --- |
+| Existing baseline transports | Recheck currently supported wired/receiver plate combinations, DPI/stages, scroll, lighting, polling, remapping, and cleanup; no regressions. |
+| Dock identity/settings | Correct dock and Naga child, no guessed identity, all declared plate combinations and exposed settings work; dock lighting remains independent. |
+| Polling | Verify 125/500/1000/2000/4000/8000 requests and readback on the validated dock profile. Measure effective input delivery for 1/2/4/8 kHz under sustained motion; record timestamps, batching, measurement window, CPU load, and USB scheduling where needed. Define acceptable measurement tolerance before testing; an `8000` property alone is not an 8 kHz pass. |
+| Sleep/wake | At least ten natural dock idle/wake cycles and one normal long-idle session without daemon restarts; verify first usable input, later special-button delivery, settings, and recovery latency. Repeat existing receiver recovery checks. |
+| Lifecycle | At least five dock reconnect cycles and three daemon restarts in each awake/asleep state; confirm clean publication/removal and automatic recovery. |
+| Handover/conflicts | At least five coordinated transitions for each supported dock/receiver/cable path; correct serial ownership, no duplicate clients, stale writes, stuck outputs, or unsafe grabs. Uncharacterized simultaneous routes must fail closed. |
+| Remapping/passthrough | Capture-backed controls on each declared dock plate; F13/F14 actions and held F17 output, profile changes while held, overlapping modifiers, motion/click/wheel passthrough, and session permissions. |
+| Failure safety | Coordinated disconnect while output is held, normal service stop, process crash, and unavailable mode/link: outputs released and physical input remains usable. Test synthetic overflows and injected failures without mutating real device nodes. |
+| Mode ownership | Direct mode-intent protections remain intact; dock child operations do not alter physical dock mode. Unsupported firmware/software switching stays unavailable until separately validated. |
+| Rollback | Restore the complete previous package/app cohort and verify loaded/installed provenance, ordinary input, and existing Naga Control behavior. Revalidate the candidate after reactivation. |
+
+Minimum cycle counts are a floor, not proof of indefinite reliability. Any
+failure requires diagnosis and relevant repetition after the fix. Missing plate
+captures or effective-rate evidence must remain explicitly unsupported/blocked.
+
+### Acceptance Record
+
+Maintain a local, versioned validation report with one row per gate/scenario:
+candidate SHAs, command/procedure, expected and observed result, artifact/log
+paths and hashes, pass/fail/blocked status, and remaining issue. Store raw input
+captures privately; commit only sanitized fixtures and summaries. Validation
+artifacts must outlive temporary directories for any proposed promotion.
+
+## 6. Review Observations And References
+
+The initial source review ran 46 selected reference unit tests and seven isolated
+fake D-Bus integration tests successfully. Compat's ten-test effect-sync module
+reproduced its existing single error. These are review observations, not
+candidate or physical Naga/dock acceptance, and must not pre-check phase gates.
+
+- [Baseline branch/tag tracking](naga-v3-pro-branches.md)
+- [Compat restoration and safety evidence](pr-2904-merge-ready-restoration-2026-10-05.md)
+- [F17 recurrence investigation](naga-f17-recurrence-investigation-2026-10-05.md)
+- [Existing canonical package recipe](../packaging/arch-canonical/README.md)
+- [Immutable reference tree](https://github.com/Swivelgames/openrazer/tree/8b1b4099c5c2e5b1264001daa56f50c90c1bb154)
+- [Naga PR #2904](https://github.com/openrazer/openrazer/pull/2904)
+- [Dock PR #2817](https://github.com/openrazer/openrazer/pull/2817)
+- [8 kHz PR #2937](https://github.com/openrazer/openrazer/pull/2937)
+
+Naga Control implementation must also follow its own `AGENTS.md`,
+`docs/architecture.md`, `docs/integration-findings.md`,
+`docs/implementation-plan.md`, and `docs/hardware-validation.md`. This plan
+does not retroactively change their recorded hardware acceptance or release pins.
