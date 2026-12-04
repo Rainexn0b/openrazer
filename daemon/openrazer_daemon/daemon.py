@@ -297,6 +297,7 @@ class RazerDaemon(DBusService):
         self._config['Startup'] = {
             'sync_effects_enabled': True,
             'devices_off_on_screensaver': True,
+            'devices_off_on_shutdown': False,
             'restore_persistence': True,
             'persistence_dual_boot_quirk': False,
         }
@@ -744,12 +745,16 @@ class RazerDaemon(DBusService):
         for retry in retries:
             retry.cancel()
 
-        # "Resume" all devices, in case they're still "suspended"
-        # (lights off because of screensaver)
         try:
-            self.resume_devices()
+            if self._config.getboolean('Startup', 'devices_off_on_shutdown'):
+                # Turn the devices off before the daemon terminates
+                self.suspend_devices()
+            else:
+                # "Resume" all devices, in case they're still "suspended"
+                # (lights off because of screensaver)
+                self.resume_devices()
         except OSError as err:
-            self.logger.warning("Could not resume all devices while stopping: %s", err)
+            self.logger.warning("Could not update device LEDs while stopping: %s", err)
 
         self._main_loop.quit()
 

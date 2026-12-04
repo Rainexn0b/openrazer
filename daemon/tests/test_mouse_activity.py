@@ -55,7 +55,7 @@ struct device {
     void *driver_data;
     atomic_int refs;
 };
-struct hid_device { struct device dev; };
+struct hid_device { struct device dev; bool is_usb; };
 struct hid_device_id { int unused; };
 struct hid_report { int id; };
 struct device_attribute { int index; };
@@ -141,6 +141,7 @@ static void hid_set_drvdata(struct hid_device *hdev, void *data)
 }
 
 static void *hid_get_drvdata(struct hid_device *hdev) { return dev_get_drvdata(&hdev->dev); }
+static bool hid_is_usb(struct hid_device *hdev) { return hdev->is_usb; }
 static void fake_write(unsigned long *target, unsigned long value) { assert(locked); *target = value; }
 static unsigned long fake_read(unsigned long *target) { assert(locked); return *target; }
 static bool fake_load(bool *target) { assert(locked); return *target; }
@@ -333,8 +334,8 @@ static void run_case(unsigned short pid, int kind, int point, int failure)
     struct usb_host_interface keyboard_alt = { .desc = { .bInterfaceProtocol = USB_INTERFACE_PROTOCOL_KEYBOARD } };
     struct usb_interface mouse_intf = { .cur_altsetting = &mouse_alt, .usb = &usb };
     struct usb_interface keyboard_intf = { .cur_altsetting = &keyboard_alt, .usb = &usb };
-    struct hid_device mouse = { .dev = { .parent = &mouse_intf.dev, .bus = &bus, .refs = 1 } };
-    struct hid_device keyboard = { .dev = { .parent = &keyboard_intf.dev, .bus = &bus, .refs = 1 } };
+    struct hid_device mouse = { .dev = { .parent = &mouse_intf.dev, .bus = &bus, .refs = 1 }, .is_usb = true };
+    struct hid_device keyboard = { .dev = { .parent = &keyboard_intf.dev, .bus = &bus, .refs = 1 }, .is_usb = true };
     mouse_intf.dev.child = &mouse.dev;
     keyboard_intf.dev.child = &keyboard.dev;
     usb.interfaces[0] = &mouse_intf;
@@ -415,6 +416,8 @@ static void run_case(unsigned short pid, int kind, int point, int failure)
 
 int main(void)
 {
+    struct hid_device non_usb = {0};
+    assert(razer_mouse_probe(&non_usb, NULL) == -ENODEV);
     const unsigned short pids[] = { USB_DEVICE_ID_RAZER_NAGA_V3_PRO_WIRED, USB_DEVICE_ID_RAZER_NAGA_V3_PRO_WIRELESS };
     for (size_t i = 0; i < sizeof(pids) / sizeof(pids[0]); ++i) {
         run_case(pids[i], KEY_ACTIVITY, PRIVATE_LOOKUP, 0);

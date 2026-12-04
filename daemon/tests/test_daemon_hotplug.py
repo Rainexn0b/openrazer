@@ -26,6 +26,7 @@ class DaemonHotplugTest(unittest.TestCase):
         self.daemon = object.__new__(RazerDaemon)
         self.daemon._razer_devices = DeviceCollection()
         self.daemon._config = unittest.mock.MagicMock()
+        self.daemon._config.getboolean.return_value = False
         self.daemon._persistence = unittest.mock.MagicMock()
         self.daemon._test_dir = None
         self.daemon._unknown_serial_counter = {}
@@ -214,6 +215,26 @@ class DaemonHotplugTest(unittest.TestCase):
 
         self.daemon.quit(15)
 
+        self.daemon.logger.warning.assert_called_once()
+        self.daemon._main_loop.quit.assert_called_once_with()
+        self.daemon._udev_observer.send_stop.assert_called_once_with()
+        self.daemon.write_persistence.assert_called_once_with(None)
+
+    def test_quit_continues_after_suspend_timeout_when_leds_off(self):
+        self.daemon._config.getboolean.return_value = True
+        self.daemon.suspend_devices = unittest.mock.MagicMock(
+            side_effect=TimeoutError(110, 'Connection timed out'))
+        self.daemon.resume_devices = unittest.mock.MagicMock()
+        self.daemon._main_loop = unittest.mock.MagicMock()
+        self.daemon._udev_observer = unittest.mock.MagicMock()
+        self.daemon.write_persistence = unittest.mock.MagicMock()
+        self.daemon._persistence_file = None
+
+        self.daemon.quit(15)
+
+        self.daemon._config.getboolean.assert_called_once_with('Startup', 'devices_off_on_shutdown')
+        self.daemon.suspend_devices.assert_called_once_with()
+        self.daemon.resume_devices.assert_not_called()
         self.daemon.logger.warning.assert_called_once()
         self.daemon._main_loop.quit.assert_called_once_with()
         self.daemon._udev_observer.send_stop.assert_called_once_with()

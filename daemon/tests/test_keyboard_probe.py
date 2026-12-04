@@ -35,7 +35,7 @@ STUBS = r"""
 
 struct mutex { int initialized; };
 struct device { struct device *parent; void *driver_data; };
-struct hid_device { struct device dev; };
+struct hid_device { struct device dev; bool is_usb; };
 struct hid_device_id { int unused; };
 struct usb_device {
     struct device dev;
@@ -61,6 +61,7 @@ static int fail_alloc, fail_create, create_error, mode_error, parse_error, start
 static void *dev_get_drvdata(struct device *dev) { return dev->driver_data; }
 static void dev_set_drvdata(struct device *dev, void *data) { dev->driver_data = data; }
 static void *hid_get_drvdata(struct hid_device *hdev) { return dev_get_drvdata(&hdev->dev); }
+static bool hid_is_usb(struct hid_device *hdev) { return hdev->is_usb; }
 
 static void check_no_attributes(void)
 {
@@ -192,7 +193,7 @@ static int run_case(unsigned short pid, int protocol, bool shared,
     struct usb_device usb = { .descriptor = { .idVendor = 0x1532, .idProduct = pid } };
     struct usb_host_interface alt = { .desc = { .bInterfaceProtocol = protocol } };
     struct usb_interface intf = { .cur_altsetting = &alt, .usb = &usb };
-    struct hid_device hdev = { .dev = { .parent = &intf.dev } };
+    struct hid_device hdev = { .dev = { .parent = &intf.dev }, .is_usb = true };
     void *shared_data = shared ? calloc(1, sizeof(struct razer_kbd_usb_device_data)) : NULL;
     usb.dev.driver_data = shared_data;
     current_hdev = &hdev;
@@ -248,6 +249,8 @@ static int run_case(unsigned short pid, int protocol, bool shared,
 
 int main(void)
 {
+    struct hid_device non_usb = {0};
+    assert(razer_kbd_probe(&non_usb, NULL) == -ENODEV);
     const int errors[] = { -EACCES, -ENOSPC, -EEXIST };
     for (unsigned int p = 0; p < sizeof(pids) / sizeof(pids[0]); ++p) {
         for (int protocol = 0; protocol <= USB_INTERFACE_PROTOCOL_MOUSE; ++protocol) {
