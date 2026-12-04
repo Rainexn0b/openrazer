@@ -15,6 +15,7 @@ struct razer_dock_session {
     struct razer_dock_state *state;
     struct razer_dock_token token;
     const char *expected_serial;
+    const struct razer_dock_guard *additional_guard;
 };
 
 static int razer_dock_parse_number(const char *text, u64 *number)
@@ -100,6 +101,11 @@ static int razer_dock_session_guard(void *context)
     struct razer_dock_snapshot snapshot;
     int err;
 
+    if (session->additional_guard) {
+        err = session->additional_guard->check(session->additional_guard->context);
+        if (err)
+            return err;
+    }
     err = razer_dock_state_route_check(session->state, session->hdev, session->token);
     if (err)
         return err;
@@ -200,7 +206,7 @@ typedef int (*razer_dock_session_action)(struct hid_device *, const struct razer
  */
 static int razer_dock_session_run(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, const struct razer_dock_token *token, const char *serial, razer_dock_session_action action, void *context, struct razer_dock_snapshot *identity)
 {
-    struct razer_dock_session session;
+    struct razer_dock_session session = {0};
     struct razer_dock_snapshot verified, final;
     struct razer_dock_guard guard = {razer_dock_session_guard, &session};
     int err;
@@ -242,6 +248,35 @@ int razer_dock_session_identity(struct hid_device *hdev, struct mutex *lock, str
     if (!hdev || !lock || !state || !identity)
         return -EINVAL;
     return razer_dock_session_run(hdev, lock, state, NULL, NULL, NULL, NULL, identity);
+}
+
+int razer_dock_session_pairing_identity_locked(struct hid_device *hdev, struct razer_dock_state *state, struct razer_dock_token token, u64 now_ms, const struct razer_dock_guard *guard, struct razer_dock_snapshot *identity)
+{
+    struct razer_dock_pairing_snapshot pairing;
+    struct razer_dock_snapshot verified;
+    struct razer_dock_session session;
+    int err;
+
+    if (!hdev || !state || !identity || !guard || !guard->check)
+        return -EINVAL;
+    err = razer_dock_state_pairing_check(state, hdev, token, now_ms);
+    if (err)
+        return err;
+    razer_dock_state_pairing_snapshot(state, now_ms, &pairing);
+    if (pairing.phase != RAZER_DOCK_PAIR_VERIFYING)
+        return -EBUSY;
+    session = razer_dock_session_begin(hdev, state);
+    session.additional_guard = guard;
+    err = razer_dock_session_guard(&session);
+    if (!err)
+        err = razer_dock_session_verify(&session, &verified);
+    if (!err)
+        err = razer_dock_session_guard(&session);
+    if (!err)
+        err = razer_dock_state_pairing_check(state, hdev, token, now_ms);
+    if (!err)
+        *identity = verified;
+    return err;
 }
 
 static int razer_dock_session_read_poll(struct hid_device *hdev, const struct razer_dock_guard *guard, void *context)

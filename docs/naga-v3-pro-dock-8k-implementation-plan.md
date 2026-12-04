@@ -91,6 +91,13 @@ as well as existing dock lighting/accessory behavior. Other new mouse models,
 Bluetooth, firmware flashing, and unrelated feature expansion are out of scope.
 Initial dock bring-up uses an already-paired Naga; pairing UI is not a prerequisite.
 
+2026-11-02 scope addition: that assumption remains true for the accepted settings
+cohort, but the user has separately requested native initial pairing before its
+hardware acceptance. Hardware testing is now deferred while that separate feature
+is implemented. See the [internal pairing foundation](naga-v3-pro-pairing-foundation.md)
+for completed and deliberately unexposed slices; it does not widen this launcher's
+defaults or establish pairing hardware support.
+
 ## 2. Non-Regression Contract
 
 The following compat behavior and its tests must survive every phase:

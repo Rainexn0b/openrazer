@@ -956,7 +956,7 @@ class AccessoryProbeTest(unittest.TestCase):
                             for name in ('razeraccessory_dock.h', 'razeraccessory_dock_state.h'))
         protocol = (driver / 'razeraccessory_dock.c').read_text()
         decoders = []
-        for name in ('razer_dock_payload_size', 'razer_dock_decode_slots', 'razer_dock_decode_serial', 'razer_dock_decode_notification'):
+        for name in ('razer_dock_payload_size', 'razer_dock_decode_slots', 'razer_dock_decode_serial', 'razer_dock_decode_notification', 'razer_dock_decode_nearby'):
             match = re.search(r'^(?:static )?int ' + name + r'\([^\n]*\n\{.*?^\}', protocol, re.M | re.S)
             self.assertIsNotNone(match, name)
             decoders.append(match.group())

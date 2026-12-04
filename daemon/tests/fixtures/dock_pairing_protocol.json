@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "reference_commit": "35696749a372c96693885ae95de21357fcbc905d",
+  "capture_url": "https://github.com/user-attachments/files/28223036/razer_dock_pairing_v2.pcapng.tar.gz",
+  "capture_archive_sha256": "1cc1fc99a08c2b395de6614dc5f80c18224fb586078db2c89b6258583afb31fc",
+  "notice": "Sanitized protocol fields only. Captured mouse is Basilisk 00ab. Naga 00e8 rows are synthetic tests, not Naga hardware evidence. Transaction IDs and firmware timing are not asserted equivalent.",
+  "announcements": [
+    {"source": "capture", "hex": "05370100000000000000000000000000", "complete": false, "pids": []},
+    {"source": "capture", "hex": "0537020100ab00000000000000000000", "complete": true, "pids": [171]},
+    {"source": "synthetic", "hex": "0537020100e800000000000000000000", "complete": true, "pids": [232]},
+    {"source": "synthetic", "hex": "0537020200e800e80000000000000000", "complete": true, "pids": [232, 232]}
+  ],
+  "captured_commands": [
+    {"class": 0, "command": 70, "args_hex": "01"},
+    {"class": 0, "command": 65, "args_hex": "0100ab"},
+    {"class": 0, "command": 134, "args_hex": "000000"},
+    {"class": 0, "command": 66, "args_hex": "00ab"}
+  ],
+  "unsupported_followup": {"class": 0, "command": 185, "args_hex": "00", "reply_status": 5}
+}

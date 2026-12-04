@@ -14,10 +14,18 @@ struct razer_report;
 #define RAZER_DOCK_MAX_SLOTS 26
 #define RAZER_DOCK_SERIAL_MAX 22
 #define RAZER_DOCK_NOTIFICATION_MAX 16
+#define RAZER_DOCK_NEARBY_MAX 6
+
+struct razer_dock_nearby {
+    bool complete;
+    u8 count;
+    u16 pids[RAZER_DOCK_NEARBY_MAX];
+};
 
 enum razer_dock_channel {
     RAZER_DOCK_MOUSE,
     RAZER_DOCK_STATUS,
+    RAZER_DOCK_PAIRING_STATUS, /* Restricted to 00/86, not a general FF route. */
 };
 
 enum razer_dock_poll_family {
@@ -79,6 +87,7 @@ int razer_dock_decode_poll_rate(const struct razer_report *response, enum razer_
  * on zero/error. Decoded DPI alone establishes neither model nor live identity.
  */
 int razer_dock_decode_notification(const u8 *data, size_t size, struct razer_dock_event *event);
+int razer_dock_decode_nearby(const u8 *data, size_t size, struct razer_dock_nearby *nearby);
 int razer_dock_query_slots(struct hid_device *hdev, struct mutex *lock, struct razer_dock_slots *slots);
 int razer_dock_get_mouse_serial(struct hid_device *hdev, struct mutex *lock, char *serial, size_t capacity);
 int razer_dock_get_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 *rate);
@@ -92,6 +101,10 @@ int razer_dock_set_poll_rate(struct hid_device *hdev, struct mutex *lock, u16 ra
  * write readback. NULL retains the old internal protocol-only policy.
  */
 int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported, const struct razer_dock_guard *guard);
+/* Validated device BUSY is distinguished from a USB -EBUSY. Internal pairing
+ * callers hold the physical command mutex and supply a lifetime/scan guard.
+ */
+int razer_dock_pairing_status_locked(struct hid_device *hdev, const struct razer_dock_guard *guard, bool *complete);
 int razer_dock_get_poll_rate_locked(struct hid_device *hdev, u16 *rate, const struct razer_dock_guard *guard);
 int razer_dock_set_poll_rate_locked(struct hid_device *hdev, u16 rate, const struct razer_dock_guard *guard);
 bool razer_dock_poll_rate_supported(u16 rate);

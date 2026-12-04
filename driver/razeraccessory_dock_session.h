@@ -37,6 +37,10 @@ int razer_dock_parse_poll_target(const char *buf, size_t count, struct razer_doc
  * No probe, cleanup, notification worker, pairing or automatic caller is added.
  */
 int razer_dock_session_identity(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, struct razer_dock_snapshot *identity);
+/* Pairing owner only, command mutex already held; requires VERIFYING phase and
+ * the exact independent scan token. Caller checks boot-clock expiry again after.
+ */
+int razer_dock_session_pairing_identity_locked(struct hid_device *hdev, struct razer_dock_state *state, struct razer_dock_token token, u64 now_ms, const struct razer_dock_guard *guard, struct razer_dock_snapshot *identity);
 int razer_dock_session_get_poll(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, struct razer_dock_snapshot *identity, u16 *rate);
 int razer_dock_session_set_poll(struct hid_device *hdev, struct mutex *lock, struct razer_dock_state *state, const struct razer_dock_poll_target *target);
 

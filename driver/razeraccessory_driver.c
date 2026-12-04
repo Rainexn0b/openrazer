@@ -3028,6 +3028,10 @@ static int razer_accessory_probe(struct hid_device *hdev, const struct hid_devic
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_scroll_led_brightness);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_logo_led_brightness);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_mouse_lighting);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_pairing_state);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_pairing_scan);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_pairing_select);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_pairing_reconcile);
             err = razer_dock_state_bind(dev->dock, hdev, razer_accessory_dock_notify);
             if (err)
                 goto exit_remove;

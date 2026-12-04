@@ -20,6 +20,24 @@ struct razer_dock_token {
     u64 generation;
 };
 
+enum razer_dock_pairing_phase {
+    RAZER_DOCK_PAIR_IDLE,
+    RAZER_DOCK_PAIR_SCANNING,
+    RAZER_DOCK_PAIR_RESULTS,
+    RAZER_DOCK_PAIR_SELECTING,
+    RAZER_DOCK_PAIR_VERIFYING,
+    RAZER_DOCK_PAIR_VERIFIED,
+    RAZER_DOCK_PAIR_UNCERTAIN,
+};
+
+struct razer_dock_pairing_snapshot {
+    struct razer_dock_token token; /* Independent pairing generation, same instance. */
+    enum razer_dock_pairing_phase phase;
+    struct razer_dock_nearby nearby;
+    u64 deadline_ms;
+    bool announcement_started;
+};
+
 struct razer_dock_snapshot {
     struct razer_dock_token token;
     bool active;
@@ -100,5 +118,21 @@ int razer_dock_state_check(struct razer_dock_state *state, struct razer_dock_tok
  * Unknown may be verified; explicit DOWN cannot trigger a mouse query.
  */
 int razer_dock_state_route_check(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token);
+
+/* Explicit pairing owner. All transitions/checks are input-safe bookkeeping.
+ * Caller owns the control command mutex for complete operation sequences; IRQ
+ * reports update only the matching source's current scan. No timer performs I/O.
+ * now_ms is a monotonic boot clock including suspend, never caller-provided text.
+ */
+void razer_dock_state_pairing_snapshot(struct razer_dock_state *state, u64 now_ms, struct razer_dock_pairing_snapshot *snapshot);
+void razer_dock_state_pairing_status(struct razer_dock_state *state, u64 now_ms, struct razer_dock_pairing_snapshot *pairing, struct razer_dock_snapshot *identity);
+int razer_dock_state_pairing_check(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token, u64 now_ms);
+/* Raw producer captures the independent scan token BEFORE decoding. */
+int razer_dock_state_pairing_source_report(struct razer_dock_state *state, struct hid_device *hdev, const u8 *data, size_t size);
+/* Immediate, already decoded input only; never store/defer and later call this. */
+int razer_dock_state_pairing_report(struct razer_dock_state *state, struct hid_device *hdev, const struct razer_dock_nearby *nearby);
+int razer_dock_state_pairing_begin(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token expected, u64 now_ms, struct razer_dock_token *token);
+int razer_dock_state_pairing_phase(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token, u64 now_ms, enum razer_dock_pairing_phase phase);
+int razer_dock_state_pairing_reconciled(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token, bool empty);
 
 #endif

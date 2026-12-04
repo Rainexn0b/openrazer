@@ -59,7 +59,9 @@ int razer_dock_validate_reply(const struct razer_report *request, const struct r
 
     if (razer_dock_validate_request(request) || !response || minimum > sizeof(response->arguments) ||
         (request->transaction_id.id != RAZER_DOCK_MOUSE_TRANSACTION &&
-         request->transaction_id.id != RAZER_DOCK_STATUS_TRANSACTION))
+         request->transaction_id.id != RAZER_DOCK_STATUS_TRANSACTION &&
+         !(request->transaction_id.id == 0xff && request->command_class == 0 &&
+           request->command_id.id == 0x86 && request->data_size == 3)))
         return -EINVAL;
     err = razer_dock_payload_size(response, 0);
     if (err)
@@ -91,7 +93,7 @@ int razer_dock_validate_reply(const struct razer_report *request, const struct r
  * Keep explicit device rejection distinct from an identical USB errno: only
  * a validated unsupported reply authorizes trying another command family.
  */
-int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported, const struct razer_dock_guard *guard)
+static int razer_dock_exchange_result_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported, bool *busy, const struct razer_dock_guard *guard)
 {
     struct usb_device *usb;
     struct usb_interface *intf;
@@ -100,11 +102,16 @@ int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel 
 
     if (unsupported)
         *unsupported = false;
+    if (busy)
+        *busy = false;
     if (!response || response == request)
         return -EINVAL;
     memset(response, 0, sizeof(*response));
     if (!hdev || razer_dock_validate_request(request) || minimum > sizeof(reply.arguments) ||
-        (channel != RAZER_DOCK_MOUSE && channel != RAZER_DOCK_STATUS))
+        (channel != RAZER_DOCK_MOUSE && channel != RAZER_DOCK_STATUS && channel != RAZER_DOCK_PAIRING_STATUS))
+        return -EINVAL;
+    if (channel == RAZER_DOCK_PAIRING_STATUS &&
+        (request->command_class != 0 || request->command_id.id != 0x86 || request->data_size != 3))
         return -EINVAL;
     if (hdev->bus != BUS_USB || !hdev->dev.parent || !hdev->dev.parent->parent)
         return -ENODEV;
@@ -119,6 +126,8 @@ int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel 
 
     wire = *request;
     wire.transaction_id.id = channel == RAZER_DOCK_MOUSE ? RAZER_DOCK_MOUSE_TRANSACTION : RAZER_DOCK_STATUS_TRANSACTION;
+    if (channel == RAZER_DOCK_PAIRING_STATUS)
+        wire.transaction_id.id = 0xff;
     wire.crc = razer_calculate_crc(&wire);
 
     if (guard) {
@@ -137,6 +146,8 @@ int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel 
         err = razer_dock_validate_reply(&wire, &reply, minimum);
         if (unsupported && err == -EOPNOTSUPP)
             *unsupported = true;
+        if (busy && err == -EBUSY)
+            *busy = true;
     }
     if (guard) {
         int stale = guard->check(guard->context);
@@ -144,12 +155,34 @@ int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel 
         if (stale) {
             if (unsupported)
                 *unsupported = false;
+            if (busy)
+                *busy = false;
             return stale;
         }
     }
     if (!err)
         *response = reply;
     return err;
+}
+
+int razer_dock_exchange_locked(struct hid_device *hdev, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum, bool *unsupported, const struct razer_dock_guard *guard)
+{
+    return razer_dock_exchange_result_locked(hdev, channel, request, response, minimum, unsupported, NULL, guard);
+}
+
+int razer_dock_pairing_status_locked(struct hid_device *hdev, const struct razer_dock_guard *guard, bool *complete)
+{
+    struct razer_report request = get_razer_report(0, 0x86, 3), response;
+    bool busy;
+    int err;
+
+    if (!guard || !guard->check || !complete)
+        return -EINVAL;
+    err = razer_dock_exchange_result_locked(hdev, RAZER_DOCK_PAIRING_STATUS, &request, &response, 3, NULL, &busy, guard);
+    if (err && !busy)
+        return err;
+    *complete = !busy;
+    return 0;
 }
 
 int razer_dock_exchange(struct hid_device *hdev, struct mutex *lock, enum razer_dock_channel channel, const struct razer_report *request, struct razer_report *response, size_t minimum)
@@ -270,6 +303,41 @@ int razer_dock_decode_notification(const u8 *data, size_t size, struct razer_doc
         decoded.value.dpi.y = ((u16)data[4] << 8) | data[5];
     }
     *event = decoded;
+    return 1;
+}
+
+/* PID-only discovery evidence, independently decoded from link/DPI input. */
+int razer_dock_decode_nearby(const u8 *data, size_t size, struct razer_dock_nearby *nearby)
+{
+    struct razer_dock_nearby decoded = {0};
+    size_t i;
+
+    if (!nearby || (!data && size))
+        return -EINVAL;
+    if (!size || data[0] != 5)
+        return 0;
+    if (size < 2)
+        return -EMSGSIZE;
+    if (data[1] != 0x37)
+        return 0;
+    if (size != 16)
+        return -EMSGSIZE;
+    if ((data[2] != 1 && data[2] != 2) || data[3] > RAZER_DOCK_NEARBY_MAX || (data[2] == 1 && data[3]))
+        return -EPROTO;
+    decoded.complete = data[2] == 2;
+    decoded.count = data[3];
+    for (i = 0; i < RAZER_DOCK_NEARBY_MAX; ++i) {
+        u16 pid = ((u16)data[4 + 2 * i] << 8) | data[5 + 2 * i];
+
+        if (i < decoded.count) {
+            if (!pid || pid == 0xffff)
+                return -EPROTO;
+            decoded.pids[i] = pid;
+        } else if (pid) {
+            return -EPROTO;
+        }
+    }
+    *nearby = decoded;
     return 1;
 }
 

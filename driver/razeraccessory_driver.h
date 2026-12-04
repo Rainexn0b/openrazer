@@ -42,6 +42,12 @@
 #define RAZER_ACCESSORY_MAX_ATTRIBUTES 64
 
 struct razer_dock_state;
+struct device_attribute;
+
+extern struct device_attribute dev_attr_pairing_state;
+extern struct device_attribute dev_attr_pairing_scan;
+extern struct device_attribute dev_attr_pairing_select;
+extern struct device_attribute dev_attr_pairing_reconcile;
 
 struct razer_accessory_device {
     struct hid_device *hdev;

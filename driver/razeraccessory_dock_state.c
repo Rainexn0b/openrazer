@@ -21,6 +21,7 @@ struct razer_dock_state {
     struct usb_device *usb;
     spinlock_t lock;
     struct razer_dock_snapshot snapshot;
+    struct razer_dock_pairing_snapshot pairing;
     unsigned int pending;
     struct work_struct work;
     /* lifecycle -> notify -> spin; worker never takes lifecycle or registry. */
@@ -125,6 +126,15 @@ static int razer_dock_state_current(struct razer_dock_state *state, struct razer
     return 0;
 }
 
+static void razer_dock_pairing_retire(struct razer_dock_state *state)
+{
+    if (state->pairing.token.generation != U64_MAX)
+        ++state->pairing.token.generation;
+    state->pairing.phase = state->pairing.phase == RAZER_DOCK_PAIR_IDLE ? RAZER_DOCK_PAIR_IDLE : RAZER_DOCK_PAIR_UNCERTAIN;
+    memset(&state->pairing.nearby, 0, sizeof(state->pairing.nearby));
+    state->pairing.announcement_started = false;
+}
+
 struct razer_dock_state *razer_dock_state_get(struct usb_device *usb)
 {
     struct razer_dock_state *state;
@@ -157,6 +167,8 @@ struct razer_dock_state *razer_dock_state_get(struct usb_device *usb)
     mutex_init(&state->notify_lock);
     INIT_WORK(&state->work, razer_dock_state_work);
     state->snapshot.token.instance = ++razer_dock_next_instance;
+    state->pairing.token.instance = state->snapshot.token.instance;
+    state->pairing.token.generation = 1;
     state->snapshot.link = RAZER_DOCK_LINK_UNKNOWN;
     list_add(&state->entry, &razer_dock_states);
     mutex_unlock(&razer_dock_states_lock);
@@ -181,6 +193,7 @@ static void razer_dock_state_unbind_locked(struct razer_dock_state *state)
 
     spin_lock_irqsave(&state->lock, flags);
     state->snapshot.active = false;
+    razer_dock_pairing_retire(state);
     razer_dock_state_retire(state);
     state->pending = 0;
     spin_unlock_irqrestore(&state->lock, flags);
@@ -283,6 +296,7 @@ int razer_dock_state_invalidate(struct razer_dock_state *state, struct razer_doc
     spin_lock_irqsave(&state->lock, flags);
     err = razer_dock_state_current(state, token);
     if (!err) {
+        razer_dock_pairing_retire(state);
         err = razer_dock_state_retire(state);
         razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
     }
@@ -359,6 +373,7 @@ int razer_dock_state_source_bind(struct razer_dock_state *state, struct hid_devi
     } else {
         get_device(&hdev->dev);
         state->source = hdev;
+        razer_dock_pairing_retire(state);
         err = razer_dock_state_retire(state);
         razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
     }
@@ -378,6 +393,7 @@ int razer_dock_state_source_unbind(struct razer_dock_state *state, struct hid_de
         err = -ENOENT;
     } else {
         state->source = NULL;
+        razer_dock_pairing_retire(state);
         razer_dock_state_retire(state);
         razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
     }
@@ -392,7 +408,11 @@ int razer_dock_state_source_report(struct razer_dock_state *state, struct hid_de
 {
     struct razer_dock_event event;
     unsigned long flags;
-    int err = razer_dock_decode_notification(data, size, &event);
+    int err;
+
+    if (data && size >= 2 && data[0] == 5 && data[1] == 0x37)
+        return razer_dock_state_pairing_source_report(state, hdev, data, size);
+    err = razer_dock_decode_notification(data, size, &event);
 
     if (err <= 0)
         return err;
@@ -490,6 +510,218 @@ int razer_dock_state_route_check(struct razer_dock_state *state, struct hid_devi
         err = -EAGAIN;
     if (!err && state->snapshot.link == RAZER_DOCK_LINK_DOWN)
         err = -ENODEV;
+    if (!err && state->pairing.phase != RAZER_DOCK_PAIR_IDLE && state->pairing.phase != RAZER_DOCK_PAIR_VERIFIED &&
+        state->pairing.phase != RAZER_DOCK_PAIR_VERIFYING)
+        err = -EBUSY;
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+static int razer_dock_pairing_current(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token)
+{
+    if (!state->snapshot.active || state->control != hdev || !hdev)
+        return -ENODEV;
+    if (!state->source)
+        return -EAGAIN;
+    if (state->pairing.token.generation == U64_MAX)
+        return -EOVERFLOW;
+    if (token.instance != state->pairing.token.instance || token.generation != state->pairing.token.generation)
+        return -ESTALE;
+    return 0;
+}
+
+static int razer_dock_pairing_report_locked(struct razer_dock_state *state, struct hid_device *hdev, const struct razer_dock_nearby *nearby)
+{
+    int err = 1;
+
+    if (!hdev || state->source != hdev || !state->snapshot.active)
+        err = -ENODEV;
+    else if (state->pairing.phase != RAZER_DOCK_PAIR_SCANNING)
+        err = 0;
+    else if (!nearby->complete) {
+        state->pairing.announcement_started = true;
+        state->pairing.nearby = *nearby;
+    } else if (state->pairing.announcement_started) {
+        state->pairing.nearby = *nearby;
+        state->pairing.phase = RAZER_DOCK_PAIR_RESULTS;
+    } else {
+        err = -EAGAIN;
+    }
+    return err;
+}
+
+int razer_dock_state_pairing_report(struct razer_dock_state *state, struct hid_device *hdev, const struct razer_dock_nearby *nearby)
+{
+    unsigned long flags;
+    size_t i;
+    int err;
+
+    if (!nearby || nearby->count > RAZER_DOCK_NEARBY_MAX || (!nearby->complete && nearby->count))
+        return -EINVAL;
+    for (i = 0; i < RAZER_DOCK_NEARBY_MAX; ++i)
+        if (i < nearby->count ? !nearby->pids[i] || nearby->pids[i] == 0xffff : nearby->pids[i] != 0)
+            return -EINVAL;
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_pairing_report_locked(state, hdev, nearby);
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+int razer_dock_state_pairing_source_report(struct razer_dock_state *state, struct hid_device *hdev, const u8 *data, size_t size)
+{
+    struct razer_dock_nearby nearby;
+    struct razer_dock_token token;
+    unsigned long flags;
+    int err;
+
+    spin_lock_irqsave(&state->lock, flags);
+    token = state->pairing.token;
+    err = !hdev || state->source != hdev || !state->snapshot.active ? -ENODEV : 0;
+    spin_unlock_irqrestore(&state->lock, flags);
+    if (err)
+        return err;
+    err = razer_dock_decode_nearby(data, size, &nearby);
+    if (err <= 0)
+        return err;
+    spin_lock_irqsave(&state->lock, flags);
+    if (token.instance != state->pairing.token.instance || token.generation != state->pairing.token.generation)
+        err = -ESTALE;
+    else
+        err = razer_dock_pairing_report_locked(state, hdev, &nearby);
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+static void razer_dock_pairing_snapshot_locked(struct razer_dock_state *state, u64 now_ms, struct razer_dock_pairing_snapshot *snapshot)
+{
+    *snapshot = state->pairing;
+    if (!state->snapshot.active || !state->source ||
+        (snapshot->phase != RAZER_DOCK_PAIR_IDLE && snapshot->phase != RAZER_DOCK_PAIR_VERIFIED && now_ms >= snapshot->deadline_ms) ||
+        (snapshot->phase == RAZER_DOCK_PAIR_VERIFIED && (!state->snapshot.identity_valid || state->snapshot.link != RAZER_DOCK_LINK_UP)))
+        snapshot->phase = RAZER_DOCK_PAIR_UNCERTAIN;
+}
+
+void razer_dock_state_pairing_snapshot(struct razer_dock_state *state, u64 now_ms, struct razer_dock_pairing_snapshot *snapshot)
+{
+    unsigned long flags;
+
+    spin_lock_irqsave(&state->lock, flags);
+    razer_dock_pairing_snapshot_locked(state, now_ms, snapshot);
+    spin_unlock_irqrestore(&state->lock, flags);
+}
+
+void razer_dock_state_pairing_status(struct razer_dock_state *state, u64 now_ms, struct razer_dock_pairing_snapshot *pairing, struct razer_dock_snapshot *identity)
+{
+    unsigned long flags;
+
+    spin_lock_irqsave(&state->lock, flags);
+    razer_dock_pairing_snapshot_locked(state, now_ms, pairing);
+    *identity = state->snapshot;
+    spin_unlock_irqrestore(&state->lock, flags);
+}
+
+int razer_dock_state_pairing_check(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token, u64 now_ms)
+{
+    unsigned long flags;
+    int err;
+
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_pairing_current(state, hdev, token);
+    if (!err && state->pairing.phase != RAZER_DOCK_PAIR_IDLE && state->pairing.phase != RAZER_DOCK_PAIR_VERIFIED && now_ms >= state->pairing.deadline_ms)
+        err = -ETIME;
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+int razer_dock_state_pairing_begin(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token expected, u64 now_ms, struct razer_dock_token *token)
+{
+    unsigned long flags;
+    int err;
+
+    if (!token || now_ms > U64_MAX - 30000)
+        return -EINVAL;
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_pairing_current(state, hdev, expected);
+    if (!err && state->pairing.phase != RAZER_DOCK_PAIR_IDLE)
+        err = -EBUSY;
+    if (!err && state->pairing.token.generation >= U64_MAX - 1)
+        err = -EOVERFLOW;
+    if (!err) {
+        ++state->pairing.token.generation;
+        state->pairing.phase = RAZER_DOCK_PAIR_SCANNING;
+        state->pairing.deadline_ms = now_ms + 30000;
+        state->pairing.announcement_started = false;
+        memset(&state->pairing.nearby, 0, sizeof(state->pairing.nearby));
+        err = razer_dock_state_retire(state);
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+        *token = state->pairing.token;
+    }
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+int razer_dock_state_pairing_phase(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token, u64 now_ms, enum razer_dock_pairing_phase phase)
+{
+    struct razer_dock_pairing_snapshot *pairing = &state->pairing;
+    unsigned long flags;
+    int err;
+
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_pairing_current(state, hdev, token);
+    if (err)
+        goto out;
+    if (phase == RAZER_DOCK_PAIR_SELECTING) {
+        if (pairing->phase != RAZER_DOCK_PAIR_RESULTS || !pairing->nearby.complete ||
+            pairing->nearby.count != 1 || pairing->nearby.pids[0] != 0x00e8)
+            err = -EINVAL;
+        else if (now_ms >= pairing->deadline_ms)
+            err = -ETIME;
+    } else if (phase == RAZER_DOCK_PAIR_VERIFYING) {
+        if ((pairing->phase == RAZER_DOCK_PAIR_SCANNING || pairing->phase == RAZER_DOCK_PAIR_VERIFYING) && now_ms < pairing->deadline_ms)
+            err = -EBUSY;
+        else if (pairing->phase == RAZER_DOCK_PAIR_SELECTING && now_ms >= pairing->deadline_ms)
+            err = -ETIME;
+        else if (now_ms > U64_MAX - 30000)
+            err = -EOVERFLOW;
+        else if (pairing->phase != RAZER_DOCK_PAIR_SELECTING)
+            pairing->deadline_ms = now_ms + 30000;
+    } else if (phase == RAZER_DOCK_PAIR_VERIFIED) {
+        if (now_ms >= pairing->deadline_ms)
+            err = -ETIME;
+        else if (pairing->phase != RAZER_DOCK_PAIR_VERIFYING || !state->snapshot.identity_valid ||
+                 state->snapshot.pid != 0x00e8 || state->snapshot.link != RAZER_DOCK_LINK_UP)
+            err = -ENODATA;
+    } else if (phase != RAZER_DOCK_PAIR_UNCERTAIN) {
+        err = -EINVAL;
+    }
+    if (!err && phase == RAZER_DOCK_PAIR_UNCERTAIN) {
+        err = razer_dock_state_retire(state);
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+    }
+    if (!err)
+        pairing->phase = phase;
+out:
+    spin_unlock_irqrestore(&state->lock, flags);
+    return err;
+}
+
+int razer_dock_state_pairing_reconciled(struct razer_dock_state *state, struct hid_device *hdev, struct razer_dock_token token, bool empty)
+{
+    unsigned long flags;
+    int err;
+
+    spin_lock_irqsave(&state->lock, flags);
+    err = razer_dock_pairing_current(state, hdev, token);
+    if (!err && state->pairing.phase != RAZER_DOCK_PAIR_VERIFYING)
+        err = -EINVAL;
+    if (!err && empty && state->pairing.token.generation >= U64_MAX - 1)
+        err = -EOVERFLOW;
+    if (!err && empty) {
+        razer_dock_pairing_retire(state);
+        state->pairing.phase = RAZER_DOCK_PAIR_IDLE;
+        err = razer_dock_state_retire(state);
+        razer_dock_state_changed(state, RAZER_DOCK_CHANGE_ALL);
+    }
     spin_unlock_irqrestore(&state->lock, flags);
     return err;
 }
